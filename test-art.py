@@ -5,7 +5,7 @@ No printer, Android device, display capture or input automation is used.
 """
 from pathlib import Path
 import argparse, json, os, re, shlex, subprocess, tempfile
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 
 root = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser()
@@ -39,6 +39,66 @@ with tempfile.TemporaryDirectory(prefix='print-art-') as scratch:
         {'caption': 'An illustrated grid', 'items': [{'picture': art, 'caption': 'A wide image'}, {'picture': layer, 'caption': 'A tall image'}, {'picture': art, 'caption': 'A centered final item'}]},
         {'caption': '', 'picture': art, 'layers': [{'picture': layer, 'x': 15, 'y': 30, 'width': 22, 'height': 55}], 'poster': {'margin': 5, 'fit': 'contain', 'labels': [{'x': 15, 'y': 100, 'width': 100, 'height': 40, 'size': 5, 'caption': 'A positioned label', 'color': '#503824'}]}},
     ]
+    # Two independent days, each split into writing and checklist columns.
+    day = dict(x=10, y=10, width=125, height=72, heading='Monday', date='2026-12-21',
+               headingGap=4, ink='#d00000', lines=4, spacing=10, body='Writing',
+               columns='notes_tasks', notesLabel='Notes', tasksLabel='Tasks',
+               tasks=[dict(text='Reading', checked=True)])
+    wide_rule = dict(x=10, y=84, width=125, height=1, lines=0,
+                     svgPath='M0,10 L40,10', ink='#0000FF')
+    tall_rule = dict(wide_rule, x=72, y=32, width=1, height=47, svgPath='M20 0L20 20')
+    curve = dict(wide_rule, y=167, height=20,
+                 svgPath='M0 10 Q10 0 20 10 C25 20 35 20 40 10 Z')
+    sections = [day, dict(day, y=90, heading='Tuesday', date='2026-12-22',
+                          headingGap=0, ink='#008000'), wide_rule, tall_rule, curve]
+    def ruled(rules, preview):
+        path = scratch/'rules.json'
+        path.write_text(json.dumps(dict(font={'__ziranResource': 0}, preview=preview,
+            layout={'paper': 'A5'}, pages=[dict(rules=rules, hideFolio=True)])))
+        return json.loads(subprocess.check_output(
+            [binaries[0], font, scratch/'wide.png', scratch/'tall.png', path,
+             scratch/'rules.png'], env=env, text=True))
+
+    assert 'image' in ruled(sections, True)
+    preview = Image.open(scratch/'rules.png').convert('RGB')
+    pdf = Path(ruled(sections, False)['path'])
+    text = subprocess.check_output(['pdftotext', pdf, '-'], text=True)
+    for word in ['Monday', 'Tuesday', 'Writing', 'Reading', 'Notes', 'Tasks']:
+        assert word in text, text
+    subprocess.run(['pdftoppm', '-scale-to', '1024', '-png', '-singlefile', pdf,
+                    scratch/'rules-export'], check=True)
+    output = Image.open(scratch/'rules-export.png').convert('RGB')
+    pdf.unlink()
+    assert preview.size == output.size, (preview.size, output.size)
+    # Rasterizers antialias differently. Check every mark in both directions.
+    def marks(image):
+        return image.convert('L').point(lambda n: 255 if n < 213 else 0)
+    for a, b in [(preview, output), (output, preview)]:
+        missing = ImageChops.subtract(marks(a), marks(b).filter(ImageFilter.MaxFilter(5)))
+        assert missing.getbbox() is None, missing.getbbox()
+        def region(x, y, w, h):
+            return a.crop(tuple(round(v * 1024 / 210) for v in (x, y, x+w, y+h)))
+        for y, channel in [(10, 0), (90, 1)]:
+            for offset in [0, 6.5 + (4 if y == 10 else 0), 13 + (4 if y == 10 else 0)]:
+                pixels = region(10, y+offset, 125, 6).get_flattened_data()
+                assert any(px[channel] > px[2] + 50 for px in pixels), (y, offset)
+            assert any(max(px) < 100 for px in region(10, y+20, 125, 12).get_flattened_data())
+        assert marks(region(10, 18, 125, 2)).getbbox() is None
+        for box, axis in [((12, 83, 120, 3), 1), ((71, 33, 3, 45), 0)]:
+            bounds = marks(region(*box)).getbbox()
+            assert bounds and 1 <= bounds[axis+2] - bounds[axis] <= 3, bounds
+        assert marks(region(10, 167, 125, 20)).getbbox()[3] > 75
+    invalid = [dict(svgPath=value) for value in [None, 1, '', 'M0 0', 'm0 0L1 1',
+        'L1 1', 'M0 0H40', 'M0 0L41 0', 'M0 0L0 21', 'M0 0Q1 2 3', 'M0 0C1 2',
+        'M0 0L1,,2', 'M0 0L1 2Z!', 'M0 0LNaN 2', 'M0 0L1 2' + ' '*8192]]
+    invalid += [dict(ink=value) for value in [123, '#FFF', '1234567', '#1122gg', '#12345678']]
+    invalid += [dict(headingGap=value) for value in [-1, '2', 65, 100]]
+    for change in invalid:
+        for mode in [True, False]:
+            reply = ruled([dict(day, **change)], mode)
+            assert 'error' in reply, (change, reply)
+    assert not list(exports.iterdir())
+    print(f'Split-day preview and PDF geometry, strokes, ink, gap and {len(invalid)*2} rejections passed')
     checked = 0
     layouts = [None, {'paper': 'A4', 'landscape': True}, {'paper': 'A5'}]
     layouts += [{'paper': 'A5', 'booklet': True, 'turns': t} for t in range(4)]

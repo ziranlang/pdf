@@ -282,6 +282,9 @@ static int rule_emit(void *host, const PdfRuleCommand *c) {
   case PDF_RULE_LINE:
     cairo_line_to(draw, c->a, c->b);
     break;
+  case PDF_RULE_CURVE:
+    cairo_curve_to(draw, c->a, c->b, c->c, c->d, c->e, c->f);
+    break;
   case PDF_RULE_ARC:
     cairo_new_sub_path(draw);
     cairo_arc(draw, c->a, c->b, c->c, c->d, c->e);
@@ -352,12 +355,13 @@ static double art_measure(void *opaque, const char *text, double size) {
 static int art_emit(void *opaque, const PdfArtCommand *cmd) {
   ArtHost *host = opaque;
   cairo_t *draw = host->draw;
-  if (cmd->op <= 13) {
+  if (cmd->op <= 13 || cmd->op == PDF_RULE_CURVE) {
     if (cmd->op == 7) {
       cairo_arc(draw, cmd->a, cmd->b, cmd->c, cmd->d, cmd->e);
       return cairo_status(draw) == CAIRO_STATUS_SUCCESS;
     }
-    PdfRuleCommand rule = {cmd->op, cmd->a, cmd->b, cmd->c, cmd->d, cmd->e, cmd->text};
+    PdfRuleCommand rule = {cmd->op, cmd->a, cmd->b, cmd->c,
+                           cmd->d,  cmd->e, cmd->f, cmd->text};
     return rule_emit(draw, &rule);
   }
   switch (cmd->op) {
@@ -366,9 +370,6 @@ static int art_emit(void *opaque, const PdfArtCommand *cmd) {
       return 0;
     }
     draw_image(draw, host->image, cmd->a, cmd->b, cmd->c, cmd->d);
-    break;
-  case 15:
-    cairo_curve_to(draw, cmd->a, cmd->b, cmd->c, cmd->d, cmd->e, cmd->f);
     break;
   case 16:
     cairo_set_source_rgba(draw, cmd->a, cmd->b, cmd->c, cmd->d);

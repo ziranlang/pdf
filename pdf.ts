@@ -69,6 +69,12 @@ export interface BookRuleSection {
   height: number;
   /** Drawn centred at the section top; titles, covers and labels use 0 lines. */
   heading?: string;
+  /** Extra millimetres after the heading, before the date and rows. */
+  headingGap?: number;
+  /** #RRGGBB for headings, dates, column labels, rules and graphic strokes. */
+  ink?: string;
+  /** Absolute M/L/Q/C/Z stroke in a 0 0 40 20 viewBox stretched to this box. */
+  svgPath?: string;
   /** ISO date printed below the optional heading, without a divider. */
   date?: string;
   /** Moon phase fraction 0..1 (0 new, 0.5 full); icon only, never labelled. */

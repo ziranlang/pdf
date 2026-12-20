@@ -60,8 +60,10 @@ static int emit(void *opaque, const PdfRuleCommand *cmd) {
                       zx_number(cmd->c),
                       zx_number(cmd->d),
                       zx_number(cmd->e),
-                      zx_utf8(r, cmd->text ? cmd->text : "")};
-  zx_set(r, out->commands, zx_number(out->count++), zx_array(r, values, 7));
+                      zx_utf8(r, cmd->text ? cmd->text : ""),
+                      zx_number(cmd->f)};
+  zx_set(r, out->commands, zx_number(out->count++),
+         zx_array(r, values, cmd->op == PDF_RULE_CURVE ? 8 : 7));
   return 1;
 }
 

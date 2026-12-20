@@ -16,12 +16,13 @@ typedef enum {
   PDF_RULE_STROKE,
   PDF_RULE_TRANSLATE,
   PDF_RULE_SCALE,
-  PDF_RULE_TEXT
+  PDF_RULE_TEXT,
+  PDF_RULE_CURVE = 15 /* Shared with the art serializer. */
 } PdfRuleOp;
 
 typedef struct {
   PdfRuleOp op;
-  double a, b, c, d, e;
+  double a, b, c, d, e, f;
   const char *text;
 } PdfRuleCommand;
 

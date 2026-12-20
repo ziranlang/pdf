@@ -15,12 +15,18 @@ static double number(ZxRuntime *r, ZxValue v, const char *k, double initial) {
 
 static int op(PdfRulePainter *p, PdfRuleOp kind, double a, double b, double c, double d,
               double e, const char *text) {
-  PdfRuleCommand command = {kind, a, b, c, d, e, text};
+  PdfRuleCommand command = {kind, a, b, c, d, e, 0, text};
   return p->emit(p->host, &command);
 }
 
 static int color(PdfRulePainter *p, double r, double g, double b) {
   return op(p, PDF_RULE_COLOR, r, g, b, 0, 0, NULL);
+}
+
+static int accent(PdfRulePainter *p, int ink, double gray, double blue) {
+  return ink < 0 ? color(p, gray, gray, blue)
+                 : color(p, (ink >> 16) / 255., ((ink >> 8) & 255) / 255.,
+                         (ink & 255) / 255.);
 }
 
 static int point(PdfRulePainter *p, PdfRuleOp kind, double x, double y) {
@@ -36,7 +42,7 @@ static int width(PdfRulePainter *p, double v) {
 }
 
 static int text(PdfRulePainter *p, const char *s, double x, double baseline,
-                double span, double size, int center) {
+                double span, double size, int center, int ink) {
   if (!s || !*s) {
     return 1;
   }
@@ -45,13 +51,13 @@ static int text(PdfRulePainter *p, const char *s, double x, double baseline,
       strchr(s, '\r')) {
     return 0;
   }
-  return color(p, .2, .2, .2) &&
+  return accent(p, ink, .2, .2) &&
          op(p, PDF_RULE_TEXT, x + (center ? (span - advance) / 2 : 0), baseline, size,
             0, 0, s);
 }
 
-static int line(PdfRulePainter *p, double x, double y, double span) {
-  return color(p, .58, .58, .55) && width(p, .35 * 25.4 / 72) &&
+static int line(PdfRulePainter *p, double x, double y, double span, int ink) {
+  return accent(p, ink, .58, .55) && width(p, .35 * 25.4 / 72) &&
          point(p, PDF_RULE_MOVE, x, y) && point(p, PDF_RULE_LINE, x + span, y) &&
          simple(p, PDF_RULE_STROKE);
 }
@@ -195,7 +201,7 @@ static int task_text(PdfRulePainter *p, const char *s, double x, double y, doubl
       const char *row = wrapped;
       for (size_t i = 0; i < count && ok; i++) {
         ok = text(p, row, x, y - .8 * 25.4 / 72 - (count - 1 - i) * leading, span, size,
-                  0);
+                  0, -1);
         row += strlen(row) + 1;
       }
       break;
@@ -221,7 +227,7 @@ static int body_text(PdfRulePainter *p, const char *s, double x, double first,
   const char *row = wrapped;
   for (size_t i = 0; ok && i < count; i++) {
     double baseline = first + pitch * (double)i - .8 * 25.4 / 72;
-    ok = baseline <= bottom && text(p, row, x, baseline, span, size, 0);
+    ok = baseline <= bottom && text(p, row, x, baseline, span, size, 0, -1);
     row += strlen(row) + 1;
   }
   free(copy);
@@ -230,29 +236,156 @@ static int body_text(PdfRulePainter *p, const char *s, double x, double first,
 }
 
 static int task(ZxRuntime *r, PdfRulePainter *p, ZxValue v, double x, double y,
-                double span, double pitch) {
+                double span, double pitch, int ink) {
   if (v.type != ZX_OBJECT) {
     return 0;
   }
   ZxValue checked = field(r, v, "checked"), value = field(r, v, "text");
   char *s = value.type == ZX_STRING ? zx_to_utf8(r, value) : NULL;
-  int ok = line(p, x, y, span) &&
+  int ok = line(p, x, y, span, ink) &&
            box(p, x, y, checked.type == ZX_BOOLEAN && checked.number) &&
            (!s || task_text(p, s, x + 4.2, y, span - 4.2, pitch));
   free(s);
   return ok;
 }
 
+static const char *spaces(const char *s) {
+  return s + strspn(s, " \t\r\n");
+}
+
+/* Decimal viewBox coordinates, independent of the host numeric locale. */
+static int coordinate(const char **next, double limit, double *value) {
+  const char *s = *next;
+  if (*s == '+') {
+    s++;
+  }
+  double n = 0, place = 1;
+  int digits = 0;
+  while (*s >= '0' && *s <= '9') {
+    n = n * 10 + (*s++ - '0');
+    digits++;
+  }
+  if (*s == '.') {
+    s++;
+    while (*s >= '0' && *s <= '9') {
+      place *= .1;
+      n += (*s++ - '0') * place;
+      digits++;
+    }
+  }
+  if (!digits || n > limit) {
+    return 0;
+  }
+  *next = s;
+  *value = n;
+  return 1;
+}
+
+/* Map points before stroking so even a very narrow box uses a physical pen. */
+static int graphic(PdfRulePainter *p, const char *s, double x, double y, double w,
+                   double h, int ink) {
+  char cmd = 0;
+  double px = 0, py = 0, startX = 0, startY = 0;
+  int drawn = 0, open = 0;
+  s = spaces(s);
+  if (*s != 'M' || !accent(p, ink, .2, .2) || !width(p, .25)) {
+    return 0;
+  }
+  while (*s) {
+    if (*s == 'Z') {
+      if (!open || !simple(p, PDF_RULE_CLOSE)) {
+        return 0;
+      }
+      px = startX;
+      py = startY;
+      open = 0;
+      cmd = 0;
+      s = spaces(s + 1);
+      continue;
+    }
+    int repeat = !strchr("MLQC", *s);
+    if (!repeat) {
+      cmd = *s++;
+    } else if (!cmd) {
+      return 0;
+    }
+    int count = cmd == 'C' ? 6 : cmd == 'Q' ? 4 : 2;
+    double v[6];
+    for (int i = 0; i < count; i++) {
+      s = spaces(s);
+      if ((i || repeat) && *s == ',') {
+        s = spaces(s + 1);
+      }
+      if (!coordinate(&s, i % 2 ? 20 : 40, &v[i])) {
+        return 0;
+      }
+      v[i] = i % 2 ? y + h * v[i] / 20 : x + w * v[i] / 40;
+    }
+    double ex = v[count - 2], ey = v[count - 1];
+    if (cmd == 'M') {
+      startX = ex;
+      startY = ey;
+      if (!point(p, PDF_RULE_MOVE, ex, ey)) {
+        return 0;
+      }
+      cmd = 'L';
+    } else if (cmd == 'L') {
+      if (!point(p, PDF_RULE_LINE, ex, ey)) {
+        return 0;
+      }
+      drawn = 1;
+    } else {
+      /* Elevate the quadratic to an exactly equivalent cubic. */
+      double ax = v[0], ay = v[1], bx = v[2], by = v[3];
+      if (cmd == 'Q') {
+        bx = (ex + 2 * ax) / 3;
+        by = (ey + 2 * ay) / 3;
+        ax = (px + 2 * ax) / 3;
+        ay = (py + 2 * ay) / 3;
+      }
+      PdfRuleCommand curve = {PDF_RULE_CURVE, ax, ay, bx, by, ex, ey, NULL};
+      if (!p->emit(p->host, &curve)) {
+        return 0;
+      }
+      drawn = 1;
+    }
+    px = ex;
+    py = ey;
+    open = 1;
+    s = spaces(s);
+  }
+  return drawn && simple(p, PDF_RULE_STROKE);
+}
+
 static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
                    PdfRulePainter *p) {
+  ZxValue path = field(r, s, "svgPath"), tint = field(r, s, "ink");
+  double gap = number(r, s, "headingGap", 0);
+  int ink = -1;
+  if (tint.type != ZX_VOID) {
+    if (tint.type != ZX_STRING || tint.heap->length != 7) {
+      return 0;
+    }
+    char *hex = zx_to_utf8(r, tint);
+    if (!hex || hex[0] != '#' || strspn(hex + 1, "0123456789abcdefABCDEF") != 6) {
+      free(hex);
+      return 0;
+    }
+    ink = (int)strtol(hex + 1, NULL, 16);
+    free(hex);
+  }
+  if (path.type != ZX_VOID && (path.type != ZX_STRING || path.heap->length > 8192)) {
+    return 0;
+  }
   double x = number(r, s, "x", -1), y = number(r, s, "y", -1),
          w = number(r, s, "width", 0), h = number(r, s, "height", 0),
          spacing = number(r, s, "spacing", 0), lines = number(r, s, "lines", 0),
          share = number(r, s, "notesShare", .5), phase = number(r, s, "moon", -1);
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) ||
       !isfinite(lines) || !isfinite(spacing) || !isfinite(share) || !isfinite(phase) ||
-      x < 0 || y < 0 || w <= 0 || h < 4 || x + w > pw + .5 || y + h > ph + .5 ||
-      lines < 0 || lines > 1000 || floor(lines) != lines || spacing < 0) {
+      x < 0 || y < 0 || w <= 0 || h <= 0 || !isfinite(gap) || gap < 0 || gap > h ||
+      x + w > pw + .5 || y + h > ph + .5 || lines < 0 || lines > 1000 ||
+      floor(lines) != lines || spacing < 0) {
     return 0;
   }
   ZxValue tasks = field(r, s, "tasks");
@@ -289,33 +422,43 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
   }
   int split = columns && !strcmp(columns, "notes_tasks"),
       hasmoon = phase >= 0 && phase <= 1;
-  double headingBand = heading && *heading ? 6.5 : 0,
+  double headingBand = heading && *heading ? 6.5 + gap : 0,
          band = headingBand + (date && *date ? 6 : 0), size = 4.6;
   if (!band && hasmoon) {
     band = 6.5;
   }
-  if (band >= h && (rows || lines)) {
+  if ((h < 4 &&
+       (path.type != ZX_STRING || band || rows || lines || split || (body && *body))) ||
+      (gap && heading && *heading && band > h) || (band >= h && (rows || lines))) {
     goto done;
   }
   share = fmax(.2, fmin(.8, share));
   if (!simple(p, PDF_RULE_SAVE) || !op(p, PDF_RULE_CLIP, x, y, w, h, 0, NULL)) {
     goto done;
   }
+  if (path.type == ZX_STRING) {
+    char *svg = zx_to_utf8(r, path);
+    int valid =
+        svg && strlen(svg) == path.heap->length && graphic(p, svg, x, y, w, h, ink);
+    free(svg);
+    if (!valid) {
+      goto restore;
+    }
+  }
   if (heading && *heading) {
     while (size > 2.4 && p->measure(p->host, heading, size) > w) {
       size -= .1;
     }
-    if (!text(p, heading, x, y + size * 1.4, w, size, 1)) {
+    if (!text(p, heading, x, y + size * 1.4, w, size, 1, ink)) {
       goto restore;
     }
   }
   if (date && *date &&
-      !text(p, date, x, y + headingBand + 4.9, w - (hasmoon ? 8 : 0), 3.5, 1)) {
+      !text(p, date, x, y + headingBand + 4.9, w - (hasmoon ? 8 : 0), 3.5, 1, ink)) {
     goto restore;
   }
-  if (hasmoon &&
-      !moon(p, x + w - 3.6, y + (date && *date ? headingBand + 3 : band * .5), phase,
-            southern)) {
+  if (hasmoon && !moon(p, x + w - 3.6, y + (date && *date ? headingBand + 3 : 3.25),
+                       phase, southern)) {
     goto restore;
   }
   double top = y + band, freeHeight = h - band, bottom = y + h - .4 * 25.4 / 72;
@@ -325,10 +468,10 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
     if (labelBand >= freeHeight) {
       goto restore;
     }
-    if (notes && !text(p, notes, x, top + 3.4, lw, 3.2, 0)) {
+    if (notes && !text(p, notes, x, top + 3.4, lw, 3.2, 0, ink)) {
       goto restore;
     }
-    if (label && !text(p, label, rx, top + 3.4, rw, 3.2, 0)) {
+    if (label && !text(p, label, rx, top + 3.4, rw, 3.2, 0, ink)) {
       goto restore;
     }
     double lp = (freeHeight - labelBand) / fmax(1, lines),
@@ -342,7 +485,7 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
       if (yy > bottom) {
         break;
       }
-      if (!line(p, x, yy, lw)) {
+      if (!line(p, x, yy, lw, ink)) {
         goto restore;
       }
     }
@@ -355,7 +498,7 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
       if (yy > bottom) {
         break;
       }
-      if (!task(r, p, tasks.heap->items[i], rx, yy, rw, rp)) {
+      if (!task(r, p, tasks.heap->items[i], rx, yy, rw, rp, ink)) {
         goto restore;
       }
     }
@@ -369,7 +512,7 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
       if (yy > bottom) {
         break;
       }
-      if (!line(p, x, yy, w)) {
+      if (!line(p, x, yy, w, ink)) {
         goto restore;
       }
     }
@@ -381,7 +524,7 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
       if (yy > bottom) {
         break;
       }
-      if (!task(r, p, tasks.heap->items[i], x, yy, w, pitch)) {
+      if (!task(r, p, tasks.heap->items[i], x, yy, w, pitch, ink)) {
         goto restore;
       }
     }

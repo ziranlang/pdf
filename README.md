@@ -28,6 +28,37 @@ layout for bound A4 with alternating margins, or supply an explicit layout and
 arrange the leaves in final sheet order. Both operations return `undefined` on
 failure. See `pdf.ts` for illustration, poster, grid and ruled section fields.
 
+### Split days and styling
+
+Place up to 64 independent rectangles in a page's `rules` array. Use the same
+array and layout for preview and export. For example, two days and a divider
+fit on one portrait A5 leaf.
+
+```ts
+const rules = [
+  { x: 12, y: 10, width: 124, height: 88, lines: 8, heading: "Monday",
+    date: "2026-12-21", headingGap: 2, ink: "#315486" },
+  { x: 12, y: 103, width: 124, height: 1, lines: 0,
+    svgPath: "M0 10 L40 10", ink: "#315486" },
+  { x: 12, y: 109, width: 124, height: 88, lines: 8, heading: "Tuesday",
+    date: "2026-12-22", headingGap: 2, ink: "#315486" }
+];
+```
+
+`headingGap` adds nonnegative millimetres between the heading and the date or
+rows, within the section height. `ink` accepts exactly `#RRGGBB`. It colors
+headings, dates, column labels, ruled lines and path strokes. Body and checklist
+text retain their dark ink. Omitted fields preserve the default styling.
+
+`svgPath` takes stroke-only path data up to 8192 ASCII characters. Start with
+`M` and use absolute `M`, `L`, `Q`, `C` and `Z` commands. Decimal coordinates,
+including control points, must lie within `0 0 40 20`. The painter stretches
+both axes independently to the section and clips the result there. A path-only
+section can be thinner than 4 mm on either axis. Use `M20 0 L20 20` for a
+vertical divider. The stroke stays 0.25 mm wide. The shared painter converts
+quadratics to cubics for the existing Cairo and Android curve command.
+Malformed styles fail the entire preview or export.
+
 Linux returns an absolute private file path under the XDG Documents directory,
 `Ziran/Print/ziran-book-XXXXXX.pdf`, defaulting to `$HOME/Documents` as the
 Documents directory. Android retains its app cache export location.
