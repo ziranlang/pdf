@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "name": "ziran/pdf",
+  "license": "BSD-3-Clause",
+  "description": "Export illustrated and ruled PDFs and preview individual sheets.",
+  "entries": {
+    "pdf": {
+      "source": "pdf.ts",
+      "kind": "library"
+    }
+  },
+  "dependencies": {},
+  "hosts": {
+    "service": "service.json",
+    "include": [
+      "android.c",
+      "java/Pdf.java",
+      "native.c",
+      "book.c",
+      "book.h",
+      "art.c",
+      "art.h",
+      "rules.c",
+      "rules.h",
+      "export.h",
+      "web.js"
+    ],
+    "link_service": true
+  },
+  "assets": [
+    "LICENSE"
+  ]
+}

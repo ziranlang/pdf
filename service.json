@@ -1,0 +1,36 @@
+{
+  "prepare": "zx_pdf_prepare",
+  "native": {
+    "sources": [
+      "native.c",
+      "book.c",
+      "rules.c",
+      "art.c"
+    ],
+    "packages": [
+      "cairo-pdf",
+      "cairo-ft",
+      "freetype2",
+      "gdk-pixbuf-2.0",
+      "libavif"
+    ]
+  },
+  "android": {
+    "sources": [
+      "android.c",
+      "rules.c",
+      "art.c"
+    ],
+    "java": [
+      "java/Pdf.java"
+    ]
+  },
+  "web": {
+    "sources": [
+      "native.c",
+      "book.c"
+    ],
+    "register": "zx_pdf_prepare",
+    "adapter": "web.js"
+  }
+}

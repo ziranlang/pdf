@@ -1,0 +1,126 @@
+import type { Resource } from "ziran";
+import { service } from "ziran";
+import { pdf_export_book } from "./client.c";
+
+const host = service("pdf");
+
+export interface BookLayer {
+  picture: Resource;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BookItem {
+  picture: Resource;
+  caption: string;
+}
+
+/** A centred text box with a soft white background. All dimensions are in mm. */
+export interface BookLabel {
+  caption: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  size: number;
+  /** Omit the soft white backing when false. */
+  background?: boolean;
+  /** Text color as #RRGGBB. */
+  color?: string;
+}
+
+export interface BookPage {
+  /** Fill the printable area with picture. Fit layers and labels in sheet mm. */
+  poster?: { margin: number; labels: BookLabel[]; fit?: "cover" | "contain" };
+  /** A two-column illustration grid with the page caption as its heading. */
+  items?: BookItem[];
+  picture?: Resource;
+  caption: string;
+  /** Fraction of the image height occupied by the illustration. */
+  crop?: number;
+  layers?: BookLayer[];
+  /** Start a chapter on a right-hand page for duplex binding. */
+  rightHand?: boolean;
+  /** Optional logical page label for a prearranged print run. */
+  folio?: number;
+  /** Omit the printed number without changing page order or binding margins. */
+  hideFolio?: boolean;
+  /** Explicit cover typography; omitted preserves legacy first-page detection. */
+  cover?: boolean;
+  /** Ruled writing sections in millimetres from the unrotated page top-left. */
+  rules?: BookRuleSection[];
+  blank?: boolean;
+}
+
+/** One checklist row of a ruled section: a 3 mm checkbox with its text. */
+export interface BookRuleTask {
+  text: string;
+  checked: boolean;
+}
+
+/** A ruled writing section. Rows start under the heading and column labels. */
+export interface BookRuleSection {
+  /** Millimetres from the top-left of the unrotated page. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Drawn centred at the section top; titles, covers and labels use 0 lines. */
+  heading?: string;
+  /** ISO date printed below the optional heading, without a divider. */
+  date?: string;
+  /** Moon phase fraction 0..1 (0 new, 0.5 full); icon only, never labelled. */
+  moon?: number;
+  /** Plain ruled rows. */
+  lines: number;
+  /** Row pitch in millimetres; defaults to the free height divided by the rows. */
+  spacing?: number;
+  body?: string;
+  /** Checklist rows drawn with 3 mm checkboxes. */
+  tasks?: BookRuleTask[];
+  /** Split the section into ruled and checkbox columns with subheaders. */
+  columns?: "notes_tasks" | "tasks" | "notes";
+  /** Width fraction of the notes column in notes_tasks mode, 0.2–0.8, default 0.5. */
+  notesShare?: number;
+  /** Localized subheader above the notes column. */
+  notesLabel?: string;
+  /** Localized subheader above the tasks column. */
+  tasksLabel?: string;
+}
+
+/** A booklet arranges two A5 leaves per A4 side. Pages are supplied in print order. */
+export interface BookLayout {
+  paper: "A4" | "A5";
+  landscape: boolean;
+  booklet: boolean;
+  staples: boolean;
+  /** Clockwise quarter turns of the complete imposed sheet. */
+  turns?: number;
+  /** Manual multi-pass printing: one copy, one side, normal order, no n-up. */
+  simplex?: boolean;
+  /** Mirror moon phase icons for a southern-hemisphere reader; default true. */
+  moonSouthern?: boolean;
+  /** Paper stock color for preview only. */
+  previewPaperColor?: string;
+}
+
+/** The original three-argument call preserves the bound A4 edition. */
+export function exportBookPdf(
+  pages: BookPage[],
+  title: string,
+  font: Resource,
+  layout?: BookLayout
+): string | undefined {
+  return pdf_export_book(host, pages, title, font, layout, false) as string | undefined;
+}
+
+/** Rasterize only one physical side through the PDF painter, without creating a PDF. */
+export function previewBookSide(
+  pages: BookPage[],
+  font: Resource,
+  layout: BookLayout
+): Resource | undefined {
+  return pdf_export_book(host, pages, "", font, layout, true) as Resource | undefined;
+}

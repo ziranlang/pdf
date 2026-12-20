@@ -1,0 +1,31 @@
+#include <ziran_value.h>
+
+static zx_value pdf_request(const char *op) {
+  zx_value body = zxv_object();
+  zxv_set(body, zxv_string("op"), zxv_string(op));
+  return body;
+}
+
+static zx_value send_request(zx_value transport, zx_value body) {
+  return zxv_call1(transport, zxv_json_stringify(body));
+}
+
+static zx_value parse_reply(zx_value reply) {
+  return zxv_get(zxv_json_parse_safe(reply), zxv_string("value"));
+}
+
+zx_value pdf_export_book(zx_value transport, zx_value pages, zx_value title,
+                         zx_value font, zx_value layout, zx_value preview) {
+  zx_value body = pdf_request("book");
+  zxv_set(body, zxv_string("layout"), layout);
+  zxv_set(body, zxv_string("preview"), preview);
+  zxv_set(body, zxv_string("pages"), pages);
+  zxv_set(body, zxv_string("title"), title);
+  zxv_set(body, zxv_string("font"), font);
+  zx_value reply = send_request(transport, body);
+  if (!zxv_is_string(reply)) {
+    return zxv_undefined();
+  }
+  return zxv_get(parse_reply(reply),
+                 zxv_string(zxv_equal(preview, zxv_boolean(1)) ? "image" : "path"));
+}
