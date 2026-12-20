@@ -205,6 +205,35 @@ with tempfile.TemporaryDirectory(prefix='print-art-') as scratch:
                 if len(outputs)==2:
                     assert ImageChops.difference(*outputs).getbbox() is None, (case, layout, 'baseline pixels differ')
                 checked += 1
+    # A chapter whose translations outgrow the space under tall art keeps the
+    # whole picture, scaled down uniformly, instead of refusing the page.
+    lines = ['Advanced conversations I', 'Gespräche für Fortgeschrittene I',
+             'Conversaciones avanzadas I', 'Conversations avancées I',
+             'Conversazioni avanzate I', 'Conversas avançadas I',
+             'Zaawansowane rozmowy I']
+    opener = {'caption': '\n'.join(lines), 'picture': layer, 'rightHand': True}
+    for preview in [True, False]:
+        request = {'font': {'__ziranResource': 0}, 'preview': preview,
+                   'layout': {'paper': 'A5', 'booklet': True, 'staples': True, 'turns': 0},
+                   'pages': [opener, {'blank': True}]}
+        path = scratch/'request.json'; path.write_text(json.dumps(request))
+        reply = json.loads(subprocess.check_output([str(binaries[0]), str(font), str(scratch/'wide.png'), str(scratch/'tall.png'), str(path), str(scratch/'opener.png')], env=env, text=True))
+        if preview:
+            assert 'image' in reply, reply
+            continue
+        pdf = Path(reply['path'])
+        text = subprocess.check_output(['pdftotext', str(pdf), '-'], text=True)
+        assert all(line in text for line in lines), text
+        subprocess.run(['pdftoppm', '-scale-to', '1024', '-png', '-singlefile', str(pdf), str(scratch/'opener-export')], check=True)
+        pdf.unlink()
+        green = Image.open(scratch/'opener-export.png').convert('RGB')
+        mask = Image.eval(green.split()[1], lambda n: 255 if n > 150 else 0)
+        mask = ImageChops.multiply(mask, Image.eval(green.split()[0], lambda n: 255 if n < 120 else 0))
+        box = mask.getbbox()
+        assert box, 'Missing chapter art'
+        aspect = (box[2] - box[0]) / (box[3] - box[1])
+        assert abs(aspect - .5) < .02, ('Chapter art cropped or stretched', box)
+    print('Seven-line chapter caption under tall art: whole picture scaled, preview and PDF passed')
     request['pages'] = [{'caption': 'Missing image must fail', 'picture': {'__ziranResource': 99999}}]
     request['layout'] = {'paper': 'A5'}
     request['preview'] = False

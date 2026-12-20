@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Scale chapter-opener art down uniformly when its heading and translations
+  cannot fit below it at the smallest book type, instead of refusing the page.
+  Openers that already fit render unchanged.
 - Render A3 previews at the same pixel density as A5 to preserve fine strokes.
 - Add A3 (297×420 mm) and A6 (105×148 mm) to shared Linux/Android preview
   and export geometry, preserving A5 (148.5×210 mm) and A5 booklet imposition.

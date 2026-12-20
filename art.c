@@ -278,7 +278,23 @@ static void set_block(PtCanvas *draw, const char *str, double width, double y,
  * chapter heading and its prose are a single story, not parallel captions. */
 static double booklet_art_height(PtCanvas *draw, const char *heading, const char *text,
                                  double width, double height, int chapter) {
-  if (chapter || (!heading && !strchr(text, '\n')) || !*text) {
+  if (chapter) {
+    /* A chapter opener keeps its large art while the heading and every
+     * translation fit below it at the smallest type book_text accepts. A
+     * longer caption scales the art down uniformly, never cropping it, until
+     * the caption fits at clearly readable type. */
+    const double span = width * .856, art = height * .71;
+    double gap = heading && *text ? 10 : 0;
+    double smallest = (heading ? text_height(draw, heading, span, 12) : 0) + gap +
+                      (*text ? text_height(draw, text, span, 8) : 0);
+    if (smallest <= height - art - 92) {
+      return art;
+    }
+    double readable = (heading ? text_height(draw, heading, span, 16) : 0) + gap +
+                      (*text ? text_height(draw, text, span, 11) : 0);
+    return fmin(art, fmax(height * .3, height - 92 - readable));
+  }
+  if ((!heading && !strchr(text, '\n')) || !*text) {
     return height * .71;
   }
   int rows = heading ? 2 : 1;
