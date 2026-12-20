@@ -18,6 +18,7 @@
       "native.c",
       "book.c",
       "book.h",
+      "layout.h",
       "art.c",
       "art.h",
       "rules.c",

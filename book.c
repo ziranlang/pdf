@@ -1,4 +1,5 @@
 #include "book.h"
+#include "layout.h"
 #include "rules.h"
 #include "art.h"
 #include "zx/json.h"
@@ -169,45 +170,43 @@ static int flag(ZxRuntime *r, ZxValue object, const char *name) {
   return value.type == ZX_BOOLEAN && value.number;
 }
 
-typedef struct {
-  double width, height, page_width, page_height;
-  int booklet, landscape, staples, preview, bound, turns, moon_southern;
-} Layout;
+typedef PdfLayout Layout;
 
 static Layout layout_for(ZxRuntime *r, ZxValue request) {
-  ZxValue layout = field(r, request, "layout");
-  Layout result = {0};
-  result.bound = layout.type != ZX_OBJECT;
-  result.preview = flag(r, request, "preview");
-  ZxValue southern = field(r, layout, "moonSouthern");
-  result.moon_southern = !(southern.type == ZX_BOOLEAN && !southern.number);
-  int small = 0;
-  if (!result.bound) {
-    ZxValue paper = field(r, layout, "paper");
-    small = paper.type == ZX_STRING && paper.heap->length == 2 &&
-            paper.heap->text[0] == 'A' && paper.heap->text[1] == '5';
-    result.landscape = flag(r, layout, "landscape");
-    result.booklet = small && flag(r, layout, "booklet");
-    result.turns = (int)fmod(fabs(number(r, layout, "turns", 0)), 4);
-    if (result.booklet) {
-      result.landscape = 0;
-    }
-    result.staples = result.booklet && flag(r, layout, "staples");
-  }
+  Layout result = zx_pdf_layout(r, request);
   const double mm = 72.0 / 25.4;
-  int wide = result.booklet || result.landscape;
-  double short_edge = (small && !result.booklet ? 148.5 : 210) * mm;
-  double long_edge = (small && !result.booklet ? 210 : 297) * mm;
-  result.width = wide ? long_edge : short_edge;
-  result.height = wide ? short_edge : long_edge;
-  result.page_width = result.width / (result.booklet ? 2 : 1);
-  result.page_height = result.height;
-  if (result.turns % 2) {
-    double edge = result.width;
-    result.width = result.height;
-    result.height = edge;
-  }
+  result.width *= mm;
+  result.height *= mm;
+  result.page_width *= mm;
+  result.page_height *= mm;
   return result;
+}
+
+/* Rotate the finished raster at integer pixel boundaries. */
+static cairo_surface_t *preview_turn(cairo_surface_t *source, int turns) {
+  if (!turns) {
+    return cairo_surface_reference(source);
+  }
+  int width = cairo_image_surface_get_width(source);
+  int height = cairo_image_surface_get_height(source);
+  cairo_surface_t *target = cairo_image_surface_create(
+      CAIRO_FORMAT_RGB24, turns % 2 ? height : width, turns % 2 ? width : height);
+  cairo_t *draw = cairo_create(target);
+  if (turns == 1) {
+    cairo_translate(draw, height, 0);
+  }
+  if (turns == 2) {
+    cairo_translate(draw, width, height);
+  }
+  if (turns == 3) {
+    cairo_translate(draw, 0, width);
+  }
+  cairo_rotate(draw, turns * 1.5707963267948966);
+  cairo_set_source_surface(draw, source, 0, 0);
+  cairo_pattern_set_filter(cairo_get_source(draw), CAIRO_FILTER_NEAREST);
+  cairo_paint(draw);
+  cairo_destroy(draw);
+  return target;
 }
 
 /* Use one sheet transform, so neither line breaks nor image crops change. */
@@ -440,7 +439,7 @@ ZxValue zx_pdf_book(ZxRuntime *r, ZxValue request) {
   }
   Layout layout = layout_for(r, request);
   int slots = layout.booklet ? 2 : 1;
-  if ((layout.preview && pages.heap->length != (size_t)slots) ||
+  if (!layout.valid || (layout.preview && pages.heap->length != (size_t)slots) ||
       (layout.booklet && pages.heap->length % 2 != 0)) {
     return zx_utf8(r, "{}");
   }
@@ -558,7 +557,15 @@ ZxValue zx_pdf_book(ZxRuntime *r, ZxValue request) {
   }
   ok = ok && cairo_status(draw) == CAIRO_STATUS_SUCCESS;
   cairo_destroy(draw);
-  ZxValue result = ok && layout.preview ? snapshot(r, pdf) : zx_void();
+  ZxValue result = zx_void();
+  if (ok && layout.preview) {
+    cairo_surface_t *view = preview_turn(pdf, layout.preview_turns);
+    ok = cairo_surface_status(view) == CAIRO_STATUS_SUCCESS;
+    if (ok) {
+      result = snapshot(r, view);
+    }
+    cairo_surface_destroy(view);
+  }
   cairo_surface_finish(pdf);
   ok = ok && cairo_surface_status(pdf) == CAIRO_STATUS_SUCCESS;
   cairo_surface_destroy(pdf);

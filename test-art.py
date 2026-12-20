@@ -4,7 +4,7 @@ Optionally compare against a prior book.c with --baseline /outside/repo/book.c.
 No printer, Android device, display capture or input automation is used.
 """
 from pathlib import Path
-import argparse, json, os, re, shlex, subprocess, tempfile
+import argparse, json, math, os, re, shlex, subprocess, tempfile
 from PIL import Image, ImageChops, ImageFilter
 
 root = Path(__file__).resolve().parents[2]
@@ -99,6 +99,71 @@ with tempfile.TemporaryDirectory(prefix='print-art-') as scratch:
             assert 'error' in reply, (change, reply)
     assert not list(exports.iterdir())
     print(f'Split-day preview and PDF geometry, strokes, ink, gap and {len(invalid)*2} rejections passed')
+    # Measure physical MediaBoxes and compare every finished pixel at each turn.
+    def sheet_render(layout, preview):
+        request = dict(font={'__ziranResource': 0}, layout=layout, preview=preview,
+            pages=[dict(hideFolio=True, rules=[
+                dict(x=7, y=11, width=31, height=13, lines=0,
+                     svgPath='M0 0 L40 20', ink='#FF0000'),
+                dict(x=53, y=70, width=23, height=19, lines=0,
+                     svgPath='M0 20 L40 0', ink='#0000FF')])])
+        if layout.get('booklet'):
+            request['pages'].append(dict(blank=True))
+        path = scratch/'dimensions.json'; path.write_text(json.dumps(request))
+        png = scratch/'dimensions.png'
+        result = json.loads(subprocess.check_output(
+            [binaries[0], font, scratch/'wide.png', scratch/'tall.png', path, png],
+            env=env, text=True))
+        if preview:
+            if 'image' not in result:
+                return result
+            with Image.open(png) as image:
+                return image.convert('RGB')
+        pdf = Path(result['path'])
+        info = subprocess.check_output(['pdfinfo', pdf], text=True)
+        dimensions = tuple(map(float, re.search(r'Page size:\s+([\d.]+) x ([\d.]+)', info).groups()))
+        # Cairo compresses timestamps inside object streams. Compare actual PDF
+        # rendering rather than volatile container bytes.
+        subprocess.run(['pdftoppm', '-scale-to', '1024', '-png', '-singlefile',
+                        pdf, scratch/'dimensions-export'], check=True)
+        data = (scratch/'dimensions-export.png').read_bytes()
+        pdf.unlink()
+        return dimensions, data
+
+    measured = 0
+    for paper, edges in [('A3', (297, 420)), ('A4', (210, 297)),
+                         ('A5', (148.5, 210)), ('A6', (105, 148)),
+                         ('booklet', (297, 210))]:
+        for landscape in [False, True]:
+            for turns in range(4):
+                layout = dict(paper='A5' if paper == 'booklet' else paper,
+                              booklet=paper == 'booklet', landscape=landscape,
+                              staples=True, turns=turns, previewPaperColor='#EFE4CD')
+                expected = edges
+                if landscape and paper != 'booklet': expected = expected[::-1]
+                if turns % 2: expected = expected[::-1]
+                base = sheet_render(layout, True)
+                scale = 1024 / max(expected)
+                assert base.size == tuple(math.ceil(n * scale) for n in expected), (layout, base.size)
+                dimensions, pdf = sheet_render(layout, False)
+                assert all(abs(a - b * 72 / 25.4) < .02 for a, b in zip(dimensions, expected)), (layout, dimensions)
+                for view in range(4):
+                    changed = dict(layout, previewTurns=view)
+                    actual = sheet_render(changed, True)
+                    rotated = base if view == 0 else base.transpose({
+                        1: Image.Transpose.ROTATE_270, 2: Image.Transpose.ROTATE_180,
+                        3: Image.Transpose.ROTATE_90}[view])
+                    assert actual.size == rotated.size, (changed, actual.size, rotated.size)
+                    assert ImageChops.difference(actual, rotated).getbbox() is None, changed
+                    check_dimensions, check_pdf = sheet_render(changed, False)
+                    assert check_dimensions == dimensions
+                    assert check_pdf == pdf, changed
+                measured += 1
+    for invalid_turn in [-1, 4, 1.5, '1', None, True]:
+        layout = dict(paper='A6', previewTurns=invalid_turn)
+        assert isinstance(sheet_render(layout, True), dict), invalid_turn
+        assert sheet_render(layout, False) == sheet_render(dict(paper='A6'), False)
+    print(f'{measured} physical paper/orientation/sheet-turn cases: MediaBoxes, exact bitmap rotations and unchanged PDF rendering passed')
     checked = 0
     layouts = [None, {'paper': 'A4', 'landscape': True}, {'paper': 'A5'}]
     layouts += [{'paper': 'A5', 'booklet': True, 'turns': t} for t in range(4)]

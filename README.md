@@ -67,3 +67,45 @@ Run `python3 modules/pdf/test-art.py` from the SDK checkout for isolated native
 PDF and preview checks. It needs DejaVu Sans, Pillow, Poppler utilities and the
 native packages listed in `service.json`. `test-android.py` compiles the C99
 and Java providers with the Android NDK and SDK.
+
+### Paper sizes and preview rotation
+
+`BookLayout.paper` accepts `"A3" | "A4" | "A5" | "A6"`. Portrait dimensions
+are A3 297×420 mm, A4 210×297 mm, A5 **148.5×210 mm** (preserved), and
+A6 105×148 mm. `landscape` swaps the leaf dimensions. A5 `booklet: true`
+continues to impose two 148.5×210 mm leaves on an A4 landscape side;
+`booklet` and `staples` only apply to A5. An omitted layout retains bound A4.
+Unknown explicit paper names fail rendering.
+
+`previewTurns?: 0 | 1 | 2 | 3` defaults to 0 and rotates the **finished PNG**
+clockwise by 0°, 90°, 180° or 270°. Odd turns swap bitmap width and height.
+It does not reflow text, change crops, move guides or alter physical layout.
+It is applied after the existing `turns` sheet transform. `exportBookPdf`
+ignores this field entirely, even invalid values. Invalid preview turn values
+fail preview rendering. Example:
+
+```ts
+const layout = { paper: "A3", landscape: false, booklet: false,
+  staples: false, previewTurns: 1 } as const;
+const image = previewBookSide(pages, font, layout);
+const pdf = exportBookPdf(pages, "A3 document", font, layout);
+```
+
+Both rendering hosts, Linux and Android, use the same C99 physical geometry.
+Android PDF page sizes retain the provider's integer-point rounding (within
+half a point). Web continues to report document rendering unavailable.
+The native regression checks actual PDF MediaBoxes, exact rotated bitmap
+pixels and PDF rendering invariance for all sizes, orientations and quarter turns.
+
+Run `bash modules/pdf/test-android-render.sh` from the SDK checkout for
+40 Android native-graphics bitmap cases with exact quarter-turn pixel checks.
+It uses cached Robolectric 4.16, JUnit 4.13.2, JDK 21 and Android SDK 36.
+Android PdfDocument export is compiled by `test-android.py`; Robolectric does
+not implement PdfDocument native creation, so the headless Android runner
+exercises bitmap rendering only. Native PDF MediaBoxes and export rendering
+are checked by `test-art.py`.
+
+Reuse: this change extends this module's BSD-3-Clause C99 layout and Cairo
+1.18.4 painter and Android Canvas/Bitmap provider. No new rendering library
+or bitmap rotation algorithm is introduced; host transforms rotate only the
+completed raster, and the existing painter owns content geometry.

@@ -1,3 +1,4 @@
+#include "layout.h"
 #include "android.h"
 #include "zx/heap.h"
 #include "zx/json.h"
@@ -171,15 +172,18 @@ static int rules(Pdf *p, JNIEnv *env, ZxValue request) {
   if (pages.type != ZX_ARRAY || !pages.heap->length || pages.heap->length > 2048) {
     return 0;
   }
-  ZxValue paper = field(r, layout, "paper");
-  int small = paper.type == ZX_STRING && paper.heap->length == 2 &&
-              paper.heap->text[0] == 'A' && paper.heap->text[1] == '5';
-  int booklet = small && flag(r, layout, "booklet"),
-      wide = booklet || flag(r, layout, "landscape");
-  double short_edge = small && !booklet ? 148.5 : 210,
-         long_edge = small && !booklet ? 210 : 297;
-  double width = (wide ? long_edge : short_edge) / (booklet ? 2 : 1),
-         height = wide ? short_edge : long_edge;
+  PdfLayout geometry = zx_pdf_layout(r, request);
+  if (!geometry.valid) {
+    return 0;
+  }
+  int booklet = geometry.booklet;
+  double width = geometry.page_width, height = geometry.page_height;
+  ZxValue keys[] = {zx_utf8(r, "width"), zx_utf8(r, "height"), zx_utf8(r, "booklet"),
+                    zx_utf8(r, "turns"), zx_utf8(r, "previewTurns")};
+  ZxValue values[] = {zx_number(width * (booklet ? 2 : 1)), zx_number(height),
+                      zx_boolean(booklet), zx_number(geometry.turns),
+                      zx_number(geometry.preview_turns)};
+  zx_set(r, request, zx_utf8(r, "__sheet"), zx_object(r, keys, values, 5));
   ZxValue southern = field(r, layout, "moonSouthern");
   (*env)->CallVoidMethod(env, p->java->object, p->clear_images);
   size_t total = 0;

@@ -370,18 +370,15 @@ public final class Pdf {
         JSONObject layout = q.optJSONObject("layout");
         if (layout == null)
             layout = new JSONObject();
-        boolean small = "A5".equals(layout.optString("paper"));
-        boolean booklet = small && layout.optBoolean("booklet"),
-                landscape = booklet || layout.optBoolean("landscape");
+        JSONObject sheet = q.getJSONObject("__sheet");
+        boolean booklet = sheet.getBoolean("booklet");
         boolean snap = q.optBoolean("preview");
         int slots = booklet ? 2 : 1;
         if (pages.length() % slots != 0 || (snap && pages.length() != slots))
             throw new IllegalArgumentException("pages");
-        float shortEdge = small && !booklet ? 148.5f : 210,
-              longEdge = small && !booklet ? 210 : 297;
-        float sw = landscape ? longEdge : shortEdge,
-              sh = landscape ? shortEdge : longEdge;
-        int turns = (int) (Math.abs(number(layout, "turns", 0)) % 4);
+        float sw = (float) sheet.getDouble("width"),
+              sh = (float) sheet.getDouble("height");
+        int turns = sheet.getInt("turns");
         float outW = turns % 2 == 0 ? sw : sh, outH = turns % 2 == 0 ? sh : sw;
         PdfDocument doc = snap ? null : new PdfDocument();
         File output = null;
@@ -443,6 +440,17 @@ public final class Pdf {
                 }
             }
             if (snap) {
+                int previewTurns = sheet.getInt("previewTurns");
+                if (previewTurns != 0) {
+                    Matrix rotation = new Matrix();
+                    rotation.setRotate(previewTurns * 90);
+                    Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0,
+                        bitmap.getWidth(), bitmap.getHeight(), rotation, false);
+                    if (rotated != bitmap) {
+                        bitmap.recycle();
+                        bitmap = rotated;
+                    }
+                }
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
                     throw new IllegalStateException("preview");

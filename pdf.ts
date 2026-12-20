@@ -98,7 +98,7 @@ export interface BookRuleSection {
 
 /** A booklet arranges two A5 leaves per A4 side. Pages are supplied in print order. */
 export interface BookLayout {
-  paper: "A4" | "A5";
+  paper: "A3" | "A4" | "A5" | "A6";
   landscape: boolean;
   booklet: boolean;
   staples: boolean;
@@ -110,6 +110,9 @@ export interface BookLayout {
   moonSouthern?: boolean;
   /** Paper stock color for preview only. */
   previewPaperColor?: string;
+  /** Clockwise quarter turns of the finished bitmap only; default 0.
+   * Ignored by exportBookPdf. Does not change sheet layout or PDF turns. */
+  previewTurns?: 0 | 1 | 2 | 3;
 }
 
 /** The original three-argument call preserves the bound A4 edition. */
