@@ -391,7 +391,8 @@ public final class Pdf {
                 PdfDocument.Page pdfPage = null;
                 Canvas c;
                 if (snap) {
-                    float scale = 1024 / Math.max(outW, outH);
+                    float edge = Math.max(outW, outH);
+                    float scale = (edge > 300 ? 2048 : 1024) / edge;
                     bitmap = Bitmap.createBitmap((int) Math.ceil(outW * scale),
                         (int) Math.ceil(outH * scale), Bitmap.Config.ARGB_8888);
                     c = new Canvas(bitmap);

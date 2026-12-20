@@ -22,7 +22,7 @@ export function journal(font: Resource) {
 ```
 
 `previewBookSide` accepts one leaf or two leaves for an A5 booklet. It returns
-a PNG resource with a 1024-pixel long edge and creates no PDF. `previewPaperColor`
+a PNG resource with a 2048-pixel long edge for A3 and 1024 pixels for smaller sheets and creates no PDF. `previewPaperColor`
 affects only the preview. `exportBookPdf` accepts up to 2048 leaves. Omit the
 layout for bound A4 with alternating margins, or supply an explicit layout and
 arrange the leaves in final sheet order. Both operations return `undefined` on

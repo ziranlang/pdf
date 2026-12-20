@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix='print-art-') as scratch:
                 if landscape and paper != 'booklet': expected = expected[::-1]
                 if turns % 2: expected = expected[::-1]
                 base = sheet_render(layout, True)
-                scale = 1024 / max(expected)
+                scale = (2048 if paper == 'A3' else 1024) / max(expected)
                 assert base.size == tuple(math.ceil(n * scale) for n in expected), (layout, base.size)
                 dimensions, pdf = sheet_render(layout, False)
                 assert all(abs(a - b * 72 / 25.4) < .02 for a, b in zip(dimensions, expected)), (layout, dimensions)

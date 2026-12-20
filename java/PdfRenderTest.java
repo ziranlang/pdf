@@ -71,7 +71,7 @@ public class PdfRenderTest {
                     for (int turns = 0; turns < 4; turns++) {
                         Bitmap base =
                             preview(pdf, request(w, h, booklet, turns, 0, true));
-                        float scale = 1024 / (float) Math.max(w, h);
+                        float scale = (Math.max(w, h) == 420 ? 2048 : 1024) / (float) Math.max(w, h);
                         int bw =
                             (int) Math.ceil((float) (turns % 2 == 0 ? w : h) * scale);
                         int bh =

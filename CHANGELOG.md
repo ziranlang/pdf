@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Render A3 previews at the same pixel density as A5 to preserve fine strokes.
 - Add A3 (297×420 mm) and A6 (105×148 mm) to shared Linux/Android preview
   and export geometry, preserving A5 (148.5×210 mm) and A5 booklet imposition.
 - Add optional `BookLayout.previewTurns` (0–3 clockwise quarter turns) applied
