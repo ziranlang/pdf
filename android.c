@@ -1,7 +1,7 @@
 #include "layout.h"
 #include "android.h"
 #include "zx/heap.h"
-#include "zx/json.h"
+#include "../json/host.h"
 #include "rules.h"
 #include "art.h"
 #include <math.h>
@@ -228,12 +228,22 @@ static int rules(Pdf *p, JNIEnv *env, ZxValue request) {
   return 1;
 }
 
+/* Replies are raw JSON data. A value with no RFC 8259 form is a defect in
+ * this provider: fail with its name instead of dropping it. */
+static ZxValue pdf_wire(ZxRuntime *r, ZxValue data) {
+  ZiranJsonHostResult written = ziran_json_host_write(r, data);
+  if (written.error) {
+    zx_error("pdf JSON data: %s", written.error);
+  }
+  return written.value;
+}
+
 static ZxValue call(ZxRuntime *r, void *opaque, ZxValue input) {
   Pdf *p = opaque;
   if (input.type != ZX_STRING || input.heap->length > 4u * 1024u * 1024u) {
     return zx_utf8(r, "{\"error\":\"request\"}");
   }
-  ZxValue request = field(r, zx_json_parse(r, input, 1), "value");
+  ZxValue request = ziran_json_host_read(r, input).value;
   ZxValue op = field(r, request, "op");
   int book = op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'b' &&
              op.heap->text[1] == 'o' && op.heap->text[2] == 'o' &&
@@ -275,10 +285,10 @@ static ZxValue call(ZxRuntime *r, void *opaque, ZxValue input) {
     (*env)->CallVoidMethod(env, p->java->object, p->clear_images);
     return zx_utf8(r, "{\"error\":\"render\"}");
   }
-  input = zx_json_stringify(r, request);
+  input = pdf_wire(r, request);
   ZxValue reply = zx_java_call(r, p->java, input);
   (*env)->CallVoidMethod(env, p->java->object, p->clear_images);
-  ZxValue result = field(r, zx_json_parse(r, reply, 1), "value");
+  ZxValue result = ziran_json_host_read(r, reply).value;
   ZxValue preview = field(r, result, "previewReady");
   if (preview.type == ZX_BOOLEAN && preview.number) {
     jbyteArray array = (*env)->CallObjectMethod(env, p->java->object, p->preview);
@@ -312,7 +322,7 @@ static ZxValue call(ZxRuntime *r, void *opaque, ZxValue input) {
     ZxValue image_values[] = {zx_number(p->id), zx_utf8(r, "image/png")};
     ZxValue key = zx_utf8(r, "image"),
             value = zx_object(r, image_keys, image_values, 2);
-    return zx_json_stringify(r, zx_object(r, &key, &value, 1));
+    return pdf_wire(r, zx_object(r, &key, &value, 1));
   }
   return reply;
 }

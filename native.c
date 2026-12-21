@@ -1,5 +1,5 @@
 #include "book.h"
-#include "zx/json.h"
+#include "../json/host.h"
 #ifdef __EMSCRIPTEN__
 #include "platform/web/service.h"
 #include <stdlib.h>
@@ -9,8 +9,7 @@
 
 static ZxValue call(ZxRuntime *r, void *state, ZxValue input) {
   (void)state;
-  ZxValue parsed = zx_json_parse(r, input, 1);
-  ZxValue request = zx_get(r, parsed, zx_utf8(r, "value"));
+  ZxValue request = ziran_json_host_read(r, input).value;
   if (request.type == ZX_OBJECT) {
     ZxValue op = zx_get(r, request, zx_utf8(r, "op"));
     if (op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'b' &&

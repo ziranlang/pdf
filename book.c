@@ -2,7 +2,7 @@
 #include "layout.h"
 #include "rules.h"
 #include "art.h"
-#include "zx/json.h"
+#include "../json/host.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -426,6 +426,16 @@ static ZxValue snapshot(ZxRuntime *r, cairo_surface_t *surface) {
 }
 #endif
 
+/* Replies are raw JSON data. A value with no RFC 8259 form is a defect in
+ * this provider: fail with its name instead of dropping it. */
+static ZxValue pdf_wire(ZxRuntime *r, ZxValue data) {
+  ZiranJsonHostResult written = ziran_json_host_write(r, data);
+  if (written.error) {
+    zx_error("pdf JSON data: %s", written.error);
+  }
+  return written.value;
+}
+
 ZxValue zx_pdf_book(ZxRuntime *r, ZxValue request) {
 #ifdef __EMSCRIPTEN__
   (void)request;
@@ -587,6 +597,6 @@ ZxValue zx_pdf_book(ZxRuntime *r, ZxValue request) {
   ZxValue key = zx_utf8(r, layout.preview ? "image" : "path"),
           value = layout.preview ? result : zx_utf8(r, path);
   g_free(path);
-  return zx_json_stringify(r, zx_object(r, &key, &value, 1));
+  return pdf_wire(r, zx_object(r, &key, &value, 1));
 #endif
 }

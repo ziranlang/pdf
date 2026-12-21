@@ -1,5 +1,5 @@
 #include "services.h"
-#include "zx/json.h"
+#include "../json/host.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,9 +19,19 @@ static unsigned char *read_file(const char *path, size_t *size) {
 
 void zx_pdf_prepare(ZxRuntime *, void *);
 
+/* Replies are raw JSON data. A value with no RFC 8259 form is a defect in
+ * this provider: fail with its name instead of dropping it. */
+static ZxValue pdf_wire(ZxRuntime *r, ZxValue data) {
+  ZiranJsonHostResult written = ziran_json_host_write(r, data);
+  if (written.error) {
+    zx_error("pdf JSON data: %s", written.error);
+  }
+  return written.value;
+}
+
 static ZxValue render(ZxRuntime *r, ZxValue request) {
   zx_set(r, request, zx_utf8(r, "op"), zx_utf8(r, "book"));
-  return r->call_service(r, zx_utf8(r, "pdf"), zx_json_stringify(r, request));
+  return r->call_service(r, zx_utf8(r, "pdf"), pdf_wire(r, request));
 }
 
 int main(int argc, char **argv) {
@@ -36,11 +46,9 @@ int main(int argc, char **argv) {
   }
   size_t n;
   unsigned char *json = read_file(argv[4], &n);
-  ZxValue result = zx_json_parse(&r, zx_utf8(&r, (char *)json), 1);
-  ZxValue request = zx_get(&r, result, zx_utf8(&r, "value"));
+  ZxValue request = ziran_json_host_read(&r, zx_utf8(&r, (char *)json)).value;
   ZxValue reply = render(&r, request);
-  ZxValue parsed = zx_json_parse(&r, reply, 1);
-  ZxValue object = zx_get(&r, parsed, zx_utf8(&r, "value"));
+  ZxValue object = ziran_json_host_read(&r, reply).value;
   ZxValue image = zx_get(&r, object, zx_utf8(&r, "image"));
   if (image.type == ZX_OBJECT) {
     ZxValue id = zx_get(&r, image, zx_utf8(&r, "__ziranResource"));

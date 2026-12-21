@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read and write service JSON with the raw `ziran/json` host codec instead of
+  the runner's JavaScript `JSON`. Malformed requests fail as before; a reply
+  value with no JSON form is now a named error rather than silently omitted.
+
 - Scale chapter-opener art down uniformly when its heading and translations
   cannot fit below it at the smallest book type, instead of refusing the page.
   Openers that already fit render unchanged.
