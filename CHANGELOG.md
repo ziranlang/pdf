@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Ruled sections can hold filled and rounded panels, pictures, filled paths and
+  free text at any size and alignment, with up to 256 sections on a page.
+
 - Read and write service JSON with the raw `ziran/json` host codec instead of
   the runner's JavaScript `JSON`. Malformed requests fail as before; a reply
   value with no JSON form is now a named error rather than silently omitted.

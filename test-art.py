@@ -98,6 +98,54 @@ with tempfile.TemporaryDirectory(prefix='print-art-') as scratch:
             reply = ruled([dict(day, **change)], mode)
             assert 'error' in reply, (change, reply)
     assert not list(exports.iterdir())
+    # Panels, pictures, filled paths and free type share one page with rules.
+    base = dict(lines=0)
+    typeset = [dict(base, x=10, y=10, width=60, height=30, fill='#00c000', radius=8),
+               dict(base, x=80, y=10, width=40, height=30, fill='#c000c0',
+                    svgPath='M0 0 L40 0 L0 20 Z'),
+               dict(base, x=20, y=50, width=100, height=30, picture=art),
+               dict(base, x=10, y=90, width=125, height=22, textSize=8, leading=11,
+                    text='Large left\nsecond', ink='#d00000'),
+               dict(base, x=10, y=120, width=125, height=8, textSize=4, align='right',
+                    text='flush right'),
+               dict(base, x=10, y=130, width=30, height=20, textSize=4,
+                    text='words wrap inside narrow boxes'),
+               dict(base, x=10, y=160, width=60, height=7, date='2027-01-01',
+                    textSize=2.8, align='left')]
+    assert 'image' in ruled(typeset, True)
+    preview = Image.open(scratch/'rules.png').convert('RGB')
+    pdf = Path(ruled(typeset, False)['path'])
+    boxes = {m[5]: [float(n) * 25.4 / 72 for n in m.groups()[:4]] for m in re.finditer(
+        r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]+)<',
+        subprocess.check_output(['pdftotext', '-bbox', pdf, '-'], text=True))}
+    assert abs(boxes['Large'][0] - 10) < .8 and abs(boxes['second'][0] - 10) < .8, boxes
+    assert abs(boxes['second'][1] - boxes['Large'][1] - 11) < .1, boxes
+    assert abs(boxes['right'][2] - 135) < .5, boxes
+    assert boxes['boxes'][1] > boxes['words'][1] + 5, 'narrow text did not wrap'
+    assert abs(boxes['2027-01-01'][0] - 10) < .5, boxes
+    subprocess.run(['pdftoppm', '-scale-to', '1024', '-png', '-singlefile', pdf,
+                    scratch/'typeset'], check=True)
+    pdf.unlink()
+    for image in [preview, Image.open(scratch/'typeset.png').convert('RGB')]:
+        def at(x, y):
+            return image.getpixel((round(x * 1024 / 210), round(y * 1024 / 210)))
+        assert at(40, 25)[1] > 180 and at(40, 25)[0] < 20, at(40, 25)
+        assert at(10.5, 10.5) == (255, 255, 255), 'square corner on a rounded panel'
+        assert at(84, 14)[0] > 180 and at(116, 38) == (255, 255, 255), 'path fill'
+        # A 2:1 picture keeps its shape: 60 mm wide in a 100 x 30 mm box.
+        assert at(36, 65) == (255, 255, 255) and at(104, 65) == (255, 255, 255)
+        assert at(45, 55)[0] > 180 and at(95, 55)[2] > 180, (at(45, 55), at(95, 55))
+    invalid += [dict(fill='red'), dict(radius=-1), dict(strokeWidth=0), dict(align='middle'),
+                dict(textSize=.5, text='x'), dict(leading=0, text='x'), dict(text=5),
+                dict(text='tall', textSize=90), dict(text='a\n' * 40),
+                dict(picture={'__ziranResource': 99999})]
+    for change in invalid[-10:]:
+        for mode in [True, False]:
+            reply = ruled([dict(day, **change)], mode)
+            assert 'error' in reply, (change, reply)
+    assert 'error' in ruled([dict(base, x=0, y=0, width=5, height=5, fill='#000000')] * 257, True)
+    assert not list(exports.iterdir())
+    print('Panels, pictures, filled paths and free text match in preview and PDF')
     print(f'Split-day preview and PDF geometry, strokes, ink, gap and {len(invalid)*2} rejections passed')
     # Measure physical MediaBoxes and compare every finished pixel at each turn.
     def sheet_render(layout, preview):

@@ -60,7 +60,11 @@ export interface BookRuleTask {
   checked: boolean;
 }
 
-/** A ruled writing section. Rows start under the heading and column labels. */
+/**
+ * A ruled writing section. Rows start under the heading and column labels.
+ * It can also hold a filled panel, a picture, a path or free text, drawn in
+ * that order below its heading and rows.
+ */
 export interface BookRuleSection {
   /** Millimetres from the top-left of the unrotated page. */
   x: number;
@@ -71,10 +75,28 @@ export interface BookRuleSection {
   heading?: string;
   /** Extra millimetres after the heading, before the date and rows. */
   headingGap?: number;
-  /** #RRGGBB for headings, dates, column labels, rules and graphic strokes. */
+  /** #RRGGBB for text, headings, dates, column labels, rules and path strokes. */
   ink?: string;
   /** Absolute M/L/Q/C/Z stroke in a 0 0 40 20 viewBox stretched to this box. */
   svgPath?: string;
+  /** Stroke width of svgPath in millimetres, 0.05 to 5; defaults to 0.25. */
+  strokeWidth?: number;
+  /** #RRGGBB inside svgPath, or behind the whole box when there is no path.
+   * A filled path is outlined only when `ink` is set too. */
+  fill?: string;
+  /** Corner radius of a filled box in millimetres; defaults to 0. */
+  radius?: number;
+  /** Picture centred in the box at its own proportions. */
+  picture?: Resource;
+  /** Text without writing rules. Newlines end a line, long lines wrap at
+   * words, and text that does not fit the box fails the page. */
+  text?: string;
+  /** Type size of `text` and `date` in millimetres, 1 to 100. */
+  textSize?: number;
+  /** Baseline distance of `text` in millimetres; defaults to 1.4 × textSize. */
+  leading?: number;
+  /** Alignment of `text` (default left) and `date` (default center). */
+  align?: "left" | "center" | "right";
   /** ISO date printed below the optional heading, without a divider. */
   date?: string;
   /** Moon phase fraction 0..1 (0 new, 0.5 full); icon only, never labelled. */

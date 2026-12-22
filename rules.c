@@ -41,8 +41,10 @@ static int width(PdfRulePainter *p, double v) {
   return op(p, PDF_RULE_WIDTH, v, 0, 0, 0, 0, NULL);
 }
 
+enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
+
 static int text(PdfRulePainter *p, const char *s, double x, double baseline,
-                double span, double size, int center, int ink) {
+                double span, double size, int align, int ink) {
   if (!s || !*s) {
     return 1;
   }
@@ -52,8 +54,8 @@ static int text(PdfRulePainter *p, const char *s, double x, double baseline,
     return 0;
   }
   return accent(p, ink, .2, .2) &&
-         op(p, PDF_RULE_TEXT, x + (center ? (span - advance) / 2 : 0), baseline, size,
-            0, 0, s);
+         op(p, PDF_RULE_TEXT, x + (span - advance) * align / 2, baseline, size, 0, 0,
+            s);
 }
 
 static int line(PdfRulePainter *p, double x, double y, double span, int ink) {
@@ -235,6 +237,68 @@ static int body_text(PdfRulePainter *p, const char *s, double x, double first,
   return ok;
 }
 
+/* Free type: every newline ends a line and long lines wrap at words. The last
+ * line keeps room for descenders. Text that does not fit fails the page. */
+static int free_text(PdfRulePainter *p, const char *s, double x, double y, double w,
+                     double h, double size, double leading, int align, int ink) {
+  char *copy, *wrapped;
+  if (!*s) {
+    return 1;
+  }
+  if (h + 1e-6 < size * 1.3 || !wrap_buffers(s, &copy, &wrapped)) {
+    return 0;
+  }
+  size_t limit = 1 + (size_t)floor((h - size * 1.3) / leading + 1e-6);
+  size_t count = wrap(p, s, w, size, limit, copy, wrapped);
+  int ok = count != SIZE_MAX;
+  const char *row = wrapped;
+  for (size_t i = 0; ok && i < count; i++) {
+    ok = text(p, row, x, y + size + leading * (double)i, w, size, align, ink);
+    row += strlen(row) + 1;
+  }
+  free(copy);
+  free(wrapped);
+  return ok;
+}
+
+/* A box with quarter-circle corners, drawn with the shared curve command. */
+static int panel(PdfRulePainter *p, double x, double y, double w, double h, double r) {
+  const double k = r * (1 - .5522847498);
+  const double right = x + w, bottom = y + h;
+  PdfRuleCommand corners[] = {
+      {PDF_RULE_CURVE, right - k, y, right, y + k, right, y + r, NULL},
+      {PDF_RULE_CURVE, right, bottom - k, right - k, bottom, right - r, bottom, NULL},
+      {PDF_RULE_CURVE, x + k, bottom, x, bottom - k, x, bottom - r, NULL},
+      {PDF_RULE_CURVE, x, y + k, x + k, y, x + r, y, NULL},
+  };
+  const double edges[][2] = {
+      {right - r, y}, {right, bottom - r}, {x + r, bottom}, {x, y + r}};
+  if (!point(p, PDF_RULE_MOVE, x + r, y)) {
+    return 0;
+  }
+  for (int i = 0; i < 4; i++) {
+    if (!point(p, PDF_RULE_LINE, edges[i][0], edges[i][1]) ||
+        (r > 0 && !p->emit(p->host, &corners[i]))) {
+      return 0;
+    }
+  }
+  return simple(p, PDF_RULE_CLOSE) && simple(p, PDF_RULE_FILL);
+}
+
+/* The whole picture, centred in its box at its own proportions. */
+static int picture(PdfRulePainter *p, ZxValue source, double x, double y, double w,
+                   double h) {
+  double iw = 0, ih = 0;
+  int id = p->image ? p->image(p->host, source, &iw, &ih) : -1;
+  if (id < 0 || !isfinite(iw) || !isfinite(ih) || iw <= 0 || ih <= 0) {
+    return 0;
+  }
+  double scale = fmin(w / iw, h / ih);
+  iw *= scale;
+  ih *= scale;
+  return op(p, PDF_RULE_IMAGE, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih, id, NULL);
+}
+
 static int task(ZxRuntime *r, PdfRulePainter *p, ZxValue v, double x, double y,
                 double span, double pitch, int ink) {
   if (v.type != ZX_OBJECT) {
@@ -283,12 +347,12 @@ static int coordinate(const char **next, double limit, double *value) {
 
 /* Map points before stroking so even a very narrow box uses a physical pen. */
 static int graphic(PdfRulePainter *p, const char *s, double x, double y, double w,
-                   double h, int ink) {
+                   double h, int ink, double pen, PdfRuleOp paint) {
   char cmd = 0;
   double px = 0, py = 0, startX = 0, startY = 0;
   int drawn = 0, open = 0;
   s = spaces(s);
-  if (*s != 'M' || !accent(p, ink, .2, .2) || !width(p, .25)) {
+  if (*s != 'M' || !accent(p, ink, .2, .2) || !width(p, pen)) {
     return 0;
   }
   while (*s) {
@@ -354,25 +418,60 @@ static int graphic(PdfRulePainter *p, const char *s, double x, double y, double 
     open = 1;
     s = spaces(s);
   }
-  return drawn && simple(p, PDF_RULE_STROKE);
+  return drawn && simple(p, paint);
+}
+
+/* #RRGGBB, or -1 when absent. Anything else fails the page. */
+static int tint(ZxRuntime *r, ZxValue value, int *ink) {
+  *ink = -1;
+  if (value.type == ZX_VOID) {
+    return 1;
+  }
+  if (value.type != ZX_STRING || value.heap->length != 7) {
+    return 0;
+  }
+  char *hex = zx_to_utf8(r, value);
+  int ok = hex && hex[0] == '#' && strspn(hex + 1, "0123456789abcdefABCDEF") == 6;
+  if (ok) {
+    *ink = (int)strtol(hex + 1, NULL, 16);
+  }
+  free(hex);
+  return ok;
+}
+
+static int alignment(ZxRuntime *r, ZxValue value, int initial) {
+  static const char *const names[] = {"left", "center", "right"};
+  if (value.type == ZX_VOID) {
+    return initial;
+  }
+  char *name = value.type == ZX_STRING ? zx_to_utf8(r, value) : NULL;
+  int found = -1;
+  for (int i = 0; name && i < 3; i++) {
+    if (!strcmp(name, names[i])) {
+      found = i;
+    }
+  }
+  free(name);
+  return found;
 }
 
 static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
                    PdfRulePainter *p) {
-  ZxValue path = field(r, s, "svgPath"), tint = field(r, s, "ink");
+  ZxValue path = field(r, s, "svgPath"), art = field(r, s, "picture"),
+          prose = field(r, s, "text");
   double gap = number(r, s, "headingGap", 0);
-  int ink = -1;
-  if (tint.type != ZX_VOID) {
-    if (tint.type != ZX_STRING || tint.heap->length != 7) {
-      return 0;
-    }
-    char *hex = zx_to_utf8(r, tint);
-    if (!hex || hex[0] != '#' || strspn(hex + 1, "0123456789abcdefABCDEF") != 6) {
-      free(hex);
-      return 0;
-    }
-    ink = (int)strtol(hex + 1, NULL, 16);
-    free(hex);
+  int ink, fill;
+  if (!tint(r, field(r, s, "ink"), &ink) || !tint(r, field(r, s, "fill"), &fill)) {
+    return 0;
+  }
+  double pen = number(r, s, "strokeWidth", .25), radius = number(r, s, "radius", 0),
+         type = number(r, s, "textSize", 0),
+         leading = number(r, s, "leading", type > 0 ? type * 1.4 : 3.3 * 1.4);
+  int align = alignment(r, field(r, s, "align"), -2);
+  if (!(pen >= .05 && pen <= 5) || !(radius >= 0 && radius <= 100) ||
+      !(type == 0 || (type >= 1 && type <= 100)) || !(leading >= 1 && leading <= 200) ||
+      align == -1 || (prose.type != ZX_VOID && prose.type != ZX_STRING)) {
+    return 0;
   }
   if (path.type != ZX_VOID && (path.type != ZX_STRING || path.heap->length > 8192)) {
     return 0;
@@ -427,8 +526,9 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
   if (!band && hasmoon) {
     band = 6.5;
   }
-  if ((h < 4 &&
-       (path.type != ZX_STRING || band || rows || lines || split || (body && *body))) ||
+  int drawn = path.type == ZX_STRING || fill >= 0 || art.type != ZX_VOID ||
+              prose.type == ZX_STRING;
+  if ((h < 4 && (!drawn || band || rows || lines || split || (body && *body))) ||
       (gap && heading && *heading && band > h) || (band >= h && (rows || lines))) {
     goto done;
   }
@@ -436,11 +536,30 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
   if (!simple(p, PDF_RULE_SAVE) || !op(p, PDF_RULE_CLIP, x, y, w, h, 0, NULL)) {
     goto done;
   }
+  if (fill >= 0 && path.type != ZX_STRING &&
+      !(accent(p, fill, 0, 0) && panel(p, x, y, w, h, fmin(radius, fmin(w, h) / 2)))) {
+    goto restore;
+  }
+  if (art.type != ZX_VOID && !picture(p, art, x, y, w, h)) {
+    goto restore;
+  }
   if (path.type == ZX_STRING) {
+    /* A filled path is outlined only when it names an ink. */
     char *svg = zx_to_utf8(r, path);
-    int valid =
-        svg && strlen(svg) == path.heap->length && graphic(p, svg, x, y, w, h, ink);
+    int valid = svg && strlen(svg) == path.heap->length &&
+                (fill < 0 || graphic(p, svg, x, y, w, h, fill, pen, PDF_RULE_FILL)) &&
+                ((fill >= 0 && ink < 0) ||
+                 graphic(p, svg, x, y, w, h, ink, pen, PDF_RULE_STROKE));
     free(svg);
+    if (!valid) {
+      goto restore;
+    }
+  }
+  if (prose.type == ZX_STRING) {
+    char *words = zx_to_utf8(r, prose);
+    int valid = words && free_text(p, words, x, y, w, h, type > 0 ? type : 3.3, leading,
+                                   align < 0 ? ALIGN_LEFT : align, ink);
+    free(words);
     if (!valid) {
       goto restore;
     }
@@ -449,12 +568,13 @@ static int section(ZxRuntime *r, ZxValue s, double pw, double ph, int southern,
     while (size > 2.4 && p->measure(p->host, heading, size) > w) {
       size -= .1;
     }
-    if (!text(p, heading, x, y + size * 1.4, w, size, 1, ink)) {
+    if (!text(p, heading, x, y + size * 1.4, w, size, ALIGN_CENTER, ink)) {
       goto restore;
     }
   }
   if (date && *date &&
-      !text(p, date, x, y + headingBand + 4.9, w - (hasmoon ? 8 : 0), 3.5, 1, ink)) {
+      !text(p, date, x, y + headingBand + 4.9, w - (hasmoon ? 8 : 0),
+            type > 0 ? type : 3.5, align < 0 ? ALIGN_CENTER : align, ink)) {
     goto restore;
   }
   if (hasmoon && !moon(p, x + w - 3.6, y + (date && *date ? headingBand + 3 : 3.25),
@@ -547,7 +667,8 @@ done:
 int zx_pdf_rules(ZxRuntime *r, ZxValue rules, double pw, double ph, int southern,
                  PdfRulePainter *p) {
   if (!p || !p->emit || !p->measure || rules.type != ZX_ARRAY ||
-      rules.heap->length > 64 || !isfinite(pw) || !isfinite(ph) || pw <= 0 || ph <= 0) {
+      rules.heap->length > 256 || !isfinite(pw) || !isfinite(ph) || pw <= 0 ||
+      ph <= 0) {
     return 0;
   }
   for (size_t i = 0; i < rules.heap->length; i++) {

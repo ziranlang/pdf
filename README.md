@@ -30,7 +30,7 @@ failure. See `pdf.ts` for illustration, poster, grid and ruled section fields.
 
 ### Split days and styling
 
-Place up to 64 independent rectangles in a page's `rules` array. Use the same
+Place up to 256 independent rectangles in a page's `rules` array. Use the same
 array and layout for preview and export. For example, two days and a divider
 fit on one portrait A5 leaf.
 
@@ -55,9 +55,34 @@ text retain their dark ink. Omitted fields preserve the default styling.
 including control points, must lie within `0 0 40 20`. The painter stretches
 both axes independently to the section and clips the result there. A path-only
 section can be thinner than 4 mm on either axis. Use `M20 0 L20 20` for a
-vertical divider. The stroke stays 0.25 mm wide. The shared painter converts
+vertical divider. The stroke is 0.25 mm wide unless `strokeWidth` sets another
+width. The shared painter converts
 quadratics to cubics for the existing Cairo and Android curve command.
 Malformed styles fail the entire preview or export.
+
+### Panels, pictures and free text
+
+A section can also carry a filled panel, a picture and typeset text, so a book
+page or cover needs no writing rules:
+
+```ts
+const page = { caption: "", hideFolio: true, rules: [
+  { x: 14, y: 14, width: 120, height: 12, lines: 0, fill: "#FCECF2", radius: 1.8 },
+  { x: 18, y: 16, width: 80, height: 8, lines: 0, ink: "#A63964",
+    text: "Friday, 1 January 2027", textSize: 4.2 },
+  { x: 44, y: 60, width: 60, height: 60, lines: 0, picture },
+  { x: 14, y: 130, width: 120, height: 40, lines: 0,
+    text: "First line\nSecond line", textSize: 3.6, leading: 5.4 }
+] };
+```
+
+`fill` colors the box, with `radius` rounding its corners, or the inside of
+`svgPath` when the section has one. A filled path is outlined only if it also
+names an `ink`. `picture` is centred in its box at its own proportions. `text`
+starts its first baseline one `textSize` below the top of the box. Newlines end
+a line and long lines wrap at words. Text that needs more height than the box
+has fails the page, so nothing is cut off. `align` is `"left"`, `"center"` or
+`"right"`. `textSize` and `align` also apply to the section's `date`.
 
 Linux returns an absolute private file path under the XDG Documents directory,
 `Ziran/Print/ziran-book-XXXXXX.pdf`, defaulting to `$HOME/Documents` as the

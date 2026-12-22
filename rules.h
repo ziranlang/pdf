@@ -17,7 +17,8 @@ typedef enum {
   PDF_RULE_TRANSLATE,
   PDF_RULE_SCALE,
   PDF_RULE_TEXT,
-  PDF_RULE_CURVE = 15 /* Shared with the art serializer. */
+  PDF_RULE_IMAGE, /* Box in a..d, host image token in e. */
+  PDF_RULE_CURVE  /* Shared with the art serializer. */
 } PdfRuleOp;
 
 typedef struct {
@@ -30,6 +31,8 @@ typedef struct {
   void *host;
   int (*emit)(void *, const PdfRuleCommand *);
   double (*measure)(void *, const char *, double);
+  /* Pixel size of a picture and its host token, or -1. As in art.h. */
+  int (*image)(void *, ZxValue, double *, double *);
 } PdfRulePainter;
 
 /* Coordinates, line widths and font sizes are millimetres. Text is borrowed. */

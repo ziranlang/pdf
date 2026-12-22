@@ -303,6 +303,8 @@ static int rule_emit(void *host, const PdfRuleCommand *c) {
   case PDF_RULE_SCALE:
     cairo_scale(draw, c->a, c->b);
     break;
+  case PDF_RULE_IMAGE: /* Needs a picture host; section_emit draws it. */
+    return 0;
   case PDF_RULE_TEXT:
     cairo_set_font_size(draw, c->c);
     cairo_move_to(draw, c->a, c->b);
@@ -310,18 +312,6 @@ static int rule_emit(void *host, const PdfRuleCommand *c) {
     break;
   }
   return cairo_status(draw) == CAIRO_STATUS_SUCCESS;
-}
-
-static int render_rules(ZxRuntime *r, cairo_t *draw, ZxValue rules,
-                        const Layout *layout) {
-  const double mm = 72.0 / 25.4;
-  PdfRulePainter painter = {draw, rule_emit, rule_measure};
-  cairo_save(draw);
-  cairo_scale(draw, mm, mm);
-  int ok = zx_pdf_rules(r, rules, layout->page_width / mm, layout->page_height / mm,
-                        layout->moon_southern, &painter);
-  cairo_restore(draw);
-  return ok;
 }
 
 /* Host operations for the shared C99 book painter. Only one decoded surface is
@@ -349,6 +339,34 @@ static int art_image(void *opaque, ZxValue value, double *w, double *h) {
 
 static double art_measure(void *opaque, const char *text, double size) {
   return rule_measure(((ArtHost *)opaque)->draw, text, size);
+}
+
+static int section_emit(void *opaque, const PdfRuleCommand *c) {
+  ArtHost *host = opaque;
+  if (c->op != PDF_RULE_IMAGE) {
+    return rule_emit(host->draw, c);
+  }
+  if (!host->image) {
+    return 0;
+  }
+  draw_image(host->draw, host->image, c->a, c->b, c->c, c->d);
+  return cairo_status(host->draw) == CAIRO_STATUS_SUCCESS;
+}
+
+static int render_rules(ZxRuntime *r, cairo_t *draw, ZxValue rules,
+                        const Layout *layout) {
+  const double mm = 72.0 / 25.4;
+  ArtHost host = {r, draw, NULL, !layout->preview};
+  PdfRulePainter painter = {&host, section_emit, art_measure, art_image};
+  cairo_save(draw);
+  cairo_scale(draw, mm, mm);
+  int ok = zx_pdf_rules(r, rules, layout->page_width / mm, layout->page_height / mm,
+                        layout->moon_southern, &painter);
+  cairo_restore(draw);
+  if (host.image) {
+    cairo_surface_destroy(host.image);
+  }
+  return ok;
 }
 
 static int art_emit(void *opaque, const PdfArtCommand *cmd) {

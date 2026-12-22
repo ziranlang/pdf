@@ -204,7 +204,7 @@ static int rules(Pdf *p, JNIEnv *env, ZxValue request) {
     int ok;
     if (sections.type == ZX_ARRAY) {
       zx_set(r, page, zx_utf8(r, "__ruleOps"), out.commands);
-      PdfRulePainter painter = {&out, emit, measure};
+      PdfRulePainter painter = {&out, emit, measure, art_image};
       ok = zx_pdf_rules(r, sections, width, height,
                         !(southern.type == ZX_BOOLEAN && !southern.number), &painter);
     } else {
