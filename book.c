@@ -502,7 +502,10 @@ ZxValue zx_pdf_book(ZxRuntime *r, ZxValue request) {
   cairo_font_face_t *typeface = cairo_ft_font_face_create_for_ft_face(face, 0);
   /* A3 is twice the length of A5. Preserve fine strokes at A5 density. */
   double edge = fmax(layout.width, layout.height);
-  double zoom = (edge > 300 * 72.0 / 25.4 ? 2048 : 1024) / edge;
+  double pixels = layout.preview_size > 0    ? layout.preview_size
+                  : edge > 300 * 72.0 / 25.4 ? 2048
+                                             : 1024;
+  double zoom = pixels / edge;
   cairo_surface_t *pdf =
       layout.preview ? cairo_image_surface_create(CAIRO_FORMAT_RGB24,
                                                   (int)ceil(layout.width * zoom),

@@ -47,7 +47,8 @@ public class PdfRenderTest {
                     .put("height", h)
                     .put("booklet", booklet)
                     .put("turns", turns)
-                    .put("previewTurns", view));
+                    .put("previewTurns", view)
+                    .put("previewSize", 0));
     }
     private static Bitmap preview(Pdf pdf, JSONObject q) throws Exception {
         JSONObject reply = new JSONObject(pdf.call(q.toString()));

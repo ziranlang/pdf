@@ -135,6 +135,9 @@ export interface BookLayout {
   /** Clockwise quarter turns of the finished bitmap only; default 0.
    * Ignored by exportBookPdf. Does not change sheet layout or PDF turns. */
   previewTurns?: 0 | 1 | 2 | 3;
+  /** Long edge of the preview bitmap, 64 to 2048 pixels. Small pictures stay
+   * sharp when drawn near the size they are shown at. Ignored by exportBookPdf. */
+  previewSize?: number;
 }
 
 /** The original three-argument call preserves the bound A4 edition. */

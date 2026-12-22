@@ -6,7 +6,7 @@
 typedef struct {
   double width, height, page_width, page_height;
   int booklet, landscape, staples, preview, bound, turns, moon_southern;
-  int preview_turns, valid;
+  int preview_turns, preview_size, valid;
 } PdfLayout;
 
 /* Millimetres shared by the native and Android painters. */
@@ -65,6 +65,15 @@ static inline PdfLayout zx_pdf_layout(ZxRuntime *r, ZxValue request) {
           return out;
         }
         out.preview_turns = (int)value.number;
+      }
+      value = zx_get(r, layout, zx_utf8(r, "previewSize"));
+      if (value.type != ZX_VOID) {
+        if (value.type != ZX_NUMBER || !(value.number >= 64) || value.number > 2048 ||
+            floor(value.number) != value.number) {
+          out.valid = 0;
+          return out;
+        }
+        out.preview_size = (int)value.number;
       }
     }
   }

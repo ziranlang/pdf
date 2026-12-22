@@ -178,12 +178,16 @@ static int rules(Pdf *p, JNIEnv *env, ZxValue request) {
   }
   int booklet = geometry.booklet;
   double width = geometry.page_width, height = geometry.page_height;
-  ZxValue keys[] = {zx_utf8(r, "width"), zx_utf8(r, "height"), zx_utf8(r, "booklet"),
-                    zx_utf8(r, "turns"), zx_utf8(r, "previewTurns")};
-  ZxValue values[] = {zx_number(width * (booklet ? 2 : 1)), zx_number(height),
-                      zx_boolean(booklet), zx_number(geometry.turns),
-                      zx_number(geometry.preview_turns)};
-  zx_set(r, request, zx_utf8(r, "__sheet"), zx_object(r, keys, values, 5));
+  ZxValue keys[] = {zx_utf8(r, "width"),        zx_utf8(r, "height"),
+                    zx_utf8(r, "booklet"),      zx_utf8(r, "turns"),
+                    zx_utf8(r, "previewTurns"), zx_utf8(r, "previewSize")};
+  ZxValue values[] = {zx_number(width * (booklet ? 2 : 1)),
+                      zx_number(height),
+                      zx_boolean(booklet),
+                      zx_number(geometry.turns),
+                      zx_number(geometry.preview_turns),
+                      zx_number(geometry.preview_size)};
+  zx_set(r, request, zx_utf8(r, "__sheet"), zx_object(r, keys, values, 6));
   ZxValue southern = field(r, layout, "moonSouthern");
   (*env)->CallVoidMethod(env, p->java->object, p->clear_images);
   size_t total = 0;

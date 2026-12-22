@@ -211,6 +211,14 @@ with tempfile.TemporaryDirectory(prefix='print-art-') as scratch:
         layout = dict(paper='A6', previewTurns=invalid_turn)
         assert isinstance(sheet_render(layout, True), dict), invalid_turn
         assert sheet_render(layout, False) == sheet_render(dict(paper='A6'), False)
+    for size in [64, 577, 2048]:
+        layout = dict(paper='A5', previewSize=size)
+        assert sheet_render(layout, True).size == (math.ceil(148.5 * size / 210), size), size
+        assert sheet_render(layout, False) == sheet_render(dict(paper='A5'), False)
+    for invalid_size in [0, 63, 2049, 576.5, '576', None, True]:
+        layout = dict(paper='A5', previewSize=invalid_size)
+        assert isinstance(sheet_render(layout, True), dict), invalid_size
+        assert sheet_render(layout, False) == sheet_render(dict(paper='A5'), False)
     print(f'{measured} physical paper/orientation/sheet-turn cases: MediaBoxes, exact bitmap rotations and unchanged PDF rendering passed')
     checked = 0
     layouts = [None, {'paper': 'A4', 'landscape': True}, {'paper': 'A5'}]

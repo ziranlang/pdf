@@ -392,7 +392,8 @@ public final class Pdf {
                 Canvas c;
                 if (snap) {
                     float edge = Math.max(outW, outH);
-                    float scale = (edge > 300 ? 2048 : 1024) / edge;
+                    int size = sheet.getInt("previewSize");
+                    float scale = (size > 0 ? size : edge > 300 ? 2048 : 1024) / edge;
                     bitmap = Bitmap.createBitmap((int) Math.ceil(outW * scale),
                         (int) Math.ceil(outH * scale), Bitmap.Config.ARGB_8888);
                     c = new Canvas(bitmap);
