@@ -426,7 +426,8 @@ public final class Pdf {
                     if (booklet) {
                         ink.setColor(Color.GRAY);
                         ink.setStrokeWidth(.2f);
-                        c.drawLine(sw / 2, 0, sw / 2, sh, ink);
+                        if (layout.optBoolean("foldLine", true))
+                            c.drawLine(sw / 2, 0, sw / 2, sh, ink);
                         if (layout.optBoolean("staples"))
                             for (int n = 1; n <= 3; n += 2) {
                                 c.drawLine(sw / 2 - 1.8f, sh * n / 4, sw / 2 + 1.8f,

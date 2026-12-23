@@ -124,6 +124,8 @@ export interface BookLayout {
   landscape: boolean;
   booklet: boolean;
   staples: boolean;
+  /** The dashed line where a booklet sheet folds; default true. */
+  foldLine?: boolean;
   /** Clockwise quarter turns of the complete imposed sheet. */
   turns?: number;
   /** Manual multi-pass printing: one copy, one side, normal order, no n-up. */

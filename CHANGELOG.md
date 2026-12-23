@@ -5,6 +5,7 @@
 - Ruled sections can hold filled and rounded panels, pictures, filled paths and
   free text at any size and alignment, with up to 256 sections on a page.
 - `BookLayout.previewSize` draws a preview at the size a thumbnail needs.
+- `BookLayout.foldLine: false` prints booklet sheets without the dashed fold line.
 
 - Read and write service JSON with the raw `ziran/json` host codec instead of
   the runner's JavaScript `JSON`. Malformed requests fail as before; a reply

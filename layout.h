@@ -5,7 +5,7 @@
 
 typedef struct {
   double width, height, page_width, page_height;
-  int booklet, landscape, staples, preview, bound, turns, moon_southern;
+  int booklet, landscape, staples, fold_line, preview, bound, turns, moon_southern;
   int preview_turns, preview_size, valid;
 } PdfLayout;
 
@@ -49,6 +49,8 @@ static inline PdfLayout zx_pdf_layout(ZxRuntime *r, ZxValue request) {
     out.landscape = !out.booklet && value.type == ZX_BOOLEAN && value.number;
     value = zx_get(r, layout, zx_utf8(r, "staples"));
     out.staples = out.booklet && value.type == ZX_BOOLEAN && value.number;
+    value = zx_get(r, layout, zx_utf8(r, "foldLine"));
+    out.fold_line = out.booklet && !(value.type == ZX_BOOLEAN && !value.number);
     value = zx_get(r, layout, zx_utf8(r, "moonSouthern"));
     out.moon_southern = !(value.type == ZX_BOOLEAN && !value.number);
     value = zx_get(r, layout, zx_utf8(r, "turns"));

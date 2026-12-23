@@ -222,14 +222,16 @@ static void sheet_turn(cairo_t *draw, const Layout *layout) {
 static void guides(cairo_t *draw, const Layout *layout) {
   double half = layout->page_width, length = layout->page_height;
   cairo_save(draw);
-  double pattern[] = {3, 4};
-  cairo_set_dash(draw, pattern, 2, 0);
-  cairo_set_source_rgba(draw, 0.25, 0.28, 0.23, .55);
-  cairo_set_line_width(draw, .55);
-  cairo_move_to(draw, half, 0);
-  cairo_line_to(draw, half, length);
-  cairo_stroke(draw);
-  cairo_set_dash(draw, NULL, 0, 0);
+  if (layout->fold_line) {
+    double pattern[] = {3, 4};
+    cairo_set_dash(draw, pattern, 2, 0);
+    cairo_set_source_rgba(draw, 0.25, 0.28, 0.23, .55);
+    cairo_set_line_width(draw, .55);
+    cairo_move_to(draw, half, 0);
+    cairo_line_to(draw, half, length);
+    cairo_stroke(draw);
+    cairo_set_dash(draw, NULL, 0, 0);
+  }
   if (layout->staples) {
     for (int i = 0; i < 2; i++) {
       cairo_set_source_rgb(draw, 1 - i, 1 - i, 1 - i);
