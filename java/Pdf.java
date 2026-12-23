@@ -435,6 +435,13 @@ public final class Pdf {
                                 c.drawLine(sw / 2, sh * n / 4 - 2.1f, sw / 2,
                                     sh * n / 4 + 2.1f, ink);
                             }
+                        else if (layout.optBoolean("stapleLines")) {
+                            ink.setColor(Color.rgb(77, 77, 77));
+                            ink.setStrokeWidth(.4f);
+                            for (int n = 1; n <= 3; n += 2)
+                                c.drawLine(sw / 2, sh * n / 4 - 5, sw / 2,
+                                    sh * n / 4 + 5, ink);
+                        }
                     }
                     c.restore();
                 } finally {

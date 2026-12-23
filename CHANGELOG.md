@@ -6,6 +6,7 @@
   free text at any size and alignment, with up to 256 sections on a page.
 - `BookLayout.previewSize` draws a preview at the size a thumbnail needs.
 - `BookLayout.foldLine: false` prints booklet sheets without the dashed fold line.
+- `BookLayout.stapleLines` marks the staples on a cover with two short grey lines.
 
 - Read and write service JSON with the raw `ziran/json` host codec instead of
   the runner's JavaScript `JSON`. Malformed requests fail as before; a reply
