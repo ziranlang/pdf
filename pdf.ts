@@ -126,8 +126,8 @@ export interface BookLayout {
   staples: boolean;
   /** The dashed line where a booklet sheet folds; default true. */
   foldLine?: boolean;
-  /** Two short grey lines on the fold where the staples go, for a cover. A
-   * staple hides them. Ignored with `staples`; default false. */
+  /** Two short grey lines with a thin white edge on the fold where the staples
+   * go, for a cover. A staple hides them. Ignored with `staples`; default false. */
   stapleLines?: boolean;
   /** Clockwise quarter turns of the complete imposed sheet. */
   turns?: number;

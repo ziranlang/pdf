@@ -246,16 +246,19 @@ static void guides(cairo_t *draw, const Layout *layout) {
       cairo_stroke(draw);
     }
   } else if (layout->staple_lines) {
-    // 10 mm long and 0.4 mm thick: a staple of 12 mm hides its line.
-    double reach = 5 * 72 / 25.4;
-    cairo_set_source_rgb(draw, .3, .3, .3);
-    cairo_set_line_width(draw, .4 * 72 / 25.4);
-    for (int n = 1; n <= 3; n += 2) {
-      double y = length * n / 4;
-      cairo_move_to(draw, half, y - reach);
-      cairo_line_to(draw, half, y + reach);
+    // 10 mm long and 0.4 mm thick: a staple of 12 mm hides its line. The thin
+    // white edge below it shows the line on a dark picture.
+    for (int i = 0; i < 2; i++) {
+      double ink = i ? .3 : 1, reach = (i ? 5 : 5.15) * 72 / 25.4;
+      cairo_set_source_rgb(draw, ink, ink, ink);
+      cairo_set_line_width(draw, (i ? .4 : .7) * 72 / 25.4);
+      for (int n = 1; n <= 3; n += 2) {
+        double y = length * n / 4;
+        cairo_move_to(draw, half, y - reach);
+        cairo_line_to(draw, half, y + reach);
+      }
+      cairo_stroke(draw);
     }
-    cairo_stroke(draw);
   }
   cairo_restore(draw);
 }
