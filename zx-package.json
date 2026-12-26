@@ -2,14 +2,17 @@
   "format": 1,
   "name": "ziran/pdf",
   "license": "BSD-3-Clause",
-  "description": "Export illustrated and ruled PDFs and preview individual sheets.",
+  "description": "Read PDF pages and typed objects, export illustrated documents and preview sheets.",
   "entries": {
     "pdf": {
       "source": "pdf.ts",
       "kind": "library"
+    },
+    "client": {
+      "source": "client.c",
+      "kind": "library"
     }
   },
-  "dependencies": {},
   "dependencies": {
     "ziran/json": "49983f0e0b4e1269c8f1939cbacc6f9d3b9d1463"
   },
@@ -33,12 +36,16 @@
       "rules.c",
       "rules.h",
       "export.h",
-      "web.js"
+      "web.js",
+      "pdf_text.h",
+      "viewer.h",
+      "glyphs.inc"
     ],
     "link_service": true
   },
   "assets": [
     "LICENSE",
-    "ARLINGTON-LICENSE.txt"
+    "ARLINGTON-LICENSE.txt",
+    "FONT-LICENSE.txt"
   ]
 }

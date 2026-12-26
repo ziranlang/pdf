@@ -1,109 +1,842 @@
 #include "reader.h"
 #include "annotations.h"
 #include "objects.h"
-#include <dlfcn.h>
-#include <glib-object.h>
-#include <math.h>
-
-/* Poppler GLib ABI 8. Keep export and preview available on hosts without the
- * PDF viewer library. GLib registers process-wide types, so never unload it. */
-typedef struct _PopplerDocument PopplerDocument;
-typedef struct _PopplerPage PopplerPage;
-
-typedef struct {
-  PopplerDocument *(*open)(GBytes *, const char *, GError **);
-  int (*count)(PopplerDocument *);
-  PopplerPage *(*page)(PopplerDocument *, int);
-  void (*size)(PopplerPage *, double *, double *);
-  char *(*text)(PopplerPage *);
-  void (*render)(PopplerPage *, cairo_t *);
-} Reader;
-
-static const Reader *provider(void) {
-  static gsize ready;
-  static Reader api;
-  if (g_once_init_enter(&ready)) {
-    void *lib = dlopen("libpoppler-glib.so.8", RTLD_NOW | RTLD_LOCAL);
-    if (lib) {
-      api.open = dlsym(lib, "poppler_document_new_from_bytes");
-      api.count = dlsym(lib, "poppler_document_get_n_pages");
-      api.page = dlsym(lib, "poppler_document_get_page");
-      api.size = dlsym(lib, "poppler_page_get_size");
-      api.text = dlsym(lib, "poppler_page_get_text");
-      api.render = dlsym(lib, "poppler_page_render");
-    }
-    g_once_init_leave(&ready, 1);
-  }
-  return api.open && api.count && api.page && api.size && api.text && api.render ? &api
-                                                                                 : NULL;
-}
+#include "glyphs.inc"
 
 void pdf_page_clear(PdfPage *page) {
-  for (size_t i = 0; i < page->annotation_count; ++i) {
+  for (size_t i = 0; i < page->annotation_count; i++) {
     PdfAnnotation *a = &page->annotations[i];
-    g_free(a->subtype);
-    g_free(a->name);
-    g_free(a->contents);
-    g_free(a->modified);
-    g_free(a->author);
-    g_free(a->subject);
-    g_free(a->created);
+    free(a->subtype);
+    free(a->name);
+    free(a->contents);
+    free(a->modified);
+    free(a->author);
+    free(a->subject);
+    free(a->created);
   }
-  g_free(page->annotations);
+  free(page->annotations);
   if (page->surface) {
     cairo_surface_destroy(page->surface);
   }
-  g_free(page->text);
+  free(page->text);
   *page = (PdfPage){0};
+}
+
+typedef struct {
+  Node *media, *crop, *resources, *page;
+  int rotation;
+} PageInfo;
+
+static int page_tree(Document *d, Node *node, int *index, PageInfo inherited,
+                     PageInfo *out, int depth) {
+  if (depth > 48 || !node || node->kind != Dict || ++d->work > 2000000) {
+    return 0;
+  }
+  Node *v;
+  if ((v = get(d, node, "MediaBox"))) {
+    inherited.media = v;
+  }
+  if ((v = get(d, node, "CropBox"))) {
+    inherited.crop = v;
+  }
+  if ((v = get(d, node, "Resources"))) {
+    inherited.resources = v;
+  }
+  inherited.rotation = whole(get(d, node, "Rotate"), inherited.rotation);
+  if (named(get(d, node, "Type"), "Page")) {
+    if ((*index)-- == 0) {
+      inherited.page = node;
+      *out = inherited;
+      return 1;
+    }
+    return 0;
+  }
+  Node *kids = get(d, node, "Kids");
+  if (!kids || kids->kind != Array) {
+    return 0;
+  }
+  for (Node *kid = kids->first; kid && !d->error; kid = kid->next) {
+    Node *child = resolve(d, kid);
+    int n = whole(get(d, child, "Count"), 0);
+    if (n > 0 && n <= *index) {
+      *index -= n;
+      continue;
+    }
+    if (page_tree(d, child, index, inherited, out, depth + 1)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+typedef struct {
+  double rgb[3], alpha;
+  int components;
+} Color;
+
+typedef struct {
+  Color fill, stroke;
+  double size, leading, spacing, word, rise, scale;
+  int mode;
+  Node *font;
+} State;
+
+typedef struct {
+  Document *d;
+  cairo_t *cr;
+  char *text;
+  size_t used, capacity;
+  int depth;
+  size_t pixels;
+} Canvas;
+
+typedef struct {
+  Canvas *canvas;
+  Node *resources;
+  State s;
+  State saved[48];
+  int level, clip;
+  cairo_matrix_t line, text;
+  cairo_path_t *letters;
+} Painter;
+
+static void source_color(cairo_t *cr, Color c) {
+  cairo_set_source_rgba(cr, c.rgb[0], c.rgb[1], c.rgb[2], c.alpha);
+}
+
+static void color(Color *c, double *v, int n) {
+  c->components = n;
+  for (int j = 0; j < 3; j++) {
+    c->rgb[j] = unit(n == 1 ? v[0] : n == 4 ? 1 - v[j] - v[3] : v[j]);
+  }
+}
+
+static int components(Node *v) {
+  return named(v, "DeviceRGB") || named(v, "RGB")     ? 3
+         : named(v, "DeviceCMYK") || named(v, "CMYK") ? 4
+                                                      : 1;
+}
+
+static void matrix(cairo_t *cr, double *v) {
+  cairo_matrix_t m = {v[0], v[1], v[2], v[3], v[4], v[5]};
+  cairo_transform(cr, &m);
+}
+
+static void paint_path(Painter *p, int fill, int stroke, int even) {
+  cairo_t *cr = p->canvas->cr;
+  if (fill) {
+    cairo_set_fill_rule(cr, even ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
+    source_color(cr, p->s.fill);
+    cairo_fill_preserve(cr);
+  }
+  if (stroke) {
+    source_color(cr, p->s.stroke);
+    cairo_stroke_preserve(cr);
+  }
+  if (p->clip) {
+    cairo_set_fill_rule(cr, p->clip == 2 ? CAIRO_FILL_RULE_EVEN_ODD
+                                         : CAIRO_FILL_RULE_WINDING);
+    cairo_clip(cr);
+    p->clip = 0;
+  }
+  cairo_new_path(cr);
+}
+
+static void dash(Document *d, cairo_t *cr, Node *list, double phase) {
+  if (!list || list->kind != Array || list->count > 128) {
+    return;
+  }
+  double v[128];
+  if (!numbers(d, list, v, list->count)) {
+    return;
+  }
+  double sum = 0;
+  for (int i = 0; i < list->count; i++) {
+    if (v[i] < 0) {
+      return;
+    }
+    sum += v[i];
+  }
+  if (!list->count || sum > 0) {
+    cairo_set_dash(cr, v, list->count, phase);
+  }
+}
+
+static void graphics_state(Painter *p, Node *dict) {
+  Document *d = p->canvas->d;
+  cairo_t *cr = p->canvas->cr;
+  Node *v;
+  if ((v = get(d, dict, "LW"))) {
+    cairo_set_line_width(cr, num(v, 1));
+  }
+  if ((v = get(d, dict, "LC"))) {
+    int n = whole(v, 0);
+    if (n >= 0 && n <= 2) {
+      cairo_set_line_cap(cr, n);
+    }
+  }
+  if ((v = get(d, dict, "LJ"))) {
+    int n = whole(v, 0);
+    if (n >= 0 && n <= 2) {
+      cairo_set_line_join(cr, n);
+    }
+  }
+  if ((v = get(d, dict, "ML"))) {
+    cairo_set_miter_limit(cr, num(v, 10));
+  }
+  if ((v = get(d, dict, "D"))) {
+    dash(d, cr, at(d, v, 0), num(at(d, v, 1), 0));
+  }
+  if ((v = get(d, dict, "BM"))) {
+    cairo_set_operator(cr, named(v, "Multiply") ? CAIRO_OPERATOR_MULTIPLY
+                                                : CAIRO_OPERATOR_OVER);
+  }
+  p->s.fill.alpha = unit(num(get(d, dict, "ca"), p->s.fill.alpha));
+  p->s.stroke.alpha = unit(num(get(d, dict, "CA"), p->s.stroke.alpha));
+}
+
+static void shading(Painter *p, Node *v) {
+  Document *d = p->canvas->d;
+  cairo_t *cr = p->canvas->cr;
+  double xy[6], a[3] = {0}, b[3] = {1, 1, 1};
+  int kind = whole(get(d, v, "ShadingType"), 0);
+  Node *f = get(d, v, "Function");
+  if ((kind != 2 && kind != 3) ||
+      !numbers(d, get(d, v, "Coords"), xy, kind == 2 ? 4 : 6) ||
+      whole(get(d, f, "FunctionType"), 0) != 2) {
+    return;
+  }
+  int n = components(get(d, v, "ColorSpace"));
+  if (n > 3) {
+    return;
+  }
+  numbers(d, get(d, f, "C0"), a, n);
+  numbers(d, get(d, f, "C1"), b, n);
+  double power = num(get(d, f, "N"), 1);
+  if (power <= 0) {
+    return;
+  }
+  cairo_pattern_t *gradient =
+      kind == 2 ? cairo_pattern_create_linear(xy[0], xy[1], xy[2], xy[3])
+                : cairo_pattern_create_radial(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
+  for (int i = 0; i <= 64; i++) {
+    double x = i / 64., t = pow(x, power), c[3];
+    for (int j = 0; j < 3; j++) {
+      int k = n == 1 ? 0 : j;
+      c[j] = a[k] + (b[k] - a[k]) * t;
+    }
+    cairo_pattern_add_color_stop_rgb(gradient, x, c[0], c[1], c[2]);
+  }
+  Node *ext = get(d, v, "Extend"), *left = at(d, ext, 0), *right = at(d, ext, 1);
+  cairo_pattern_set_extend(gradient, CAIRO_EXTEND_NONE);
+  if (left && right && left->number && right->number) {
+    cairo_pattern_set_extend(gradient, CAIRO_EXTEND_PAD);
+  }
+  cairo_set_source(cr, gradient);
+  cairo_paint_with_alpha(cr, p->s.fill.alpha);
+  cairo_pattern_destroy(gradient);
+}
+
+static size_t image_size(int w, int h, int n, int bits) {
+  return w > 0 && w <= 16384 && h > 0 && h <= 16384 &&
+                 (bits == 1 || bits == 2 || bits == 4 || bits == 8)
+             ? (size_t)((w * n * bits + 7) / 8) * h
+             : 0;
+}
+
+static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
+                  Node *mask) {
+  size_t size = image_size(w, h, n, bits);
+  if (!size || !data.p || size > (size_t)(data.end - data.p) ||
+      (size_t)w * h > 16777216 || p->canvas->pixels + (size_t)w * h > 67108864) {
+    return;
+  }
+  p->canvas->pixels += (size_t)w * h;
+  Document *d = p->canvas->d;
+  double range[8] = {0, 1, 0, 1, 0, 1, 0, 1}, bounds[8];
+  numbers(d, decode, range, 2 * n);
+  int masked = numbers(d, mask, bounds, 2 * n);
+  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+  if (cairo_surface_status(surface)) {
+    cairo_surface_destroy(surface);
+    return;
+  }
+  int max = (1 << bits) - 1;
+  for (int y = 0; y < h; y++) {
+    const unsigned char *row = data.p + y * (size / h);
+    uint32_t *dest = (uint32_t *)(cairo_image_surface_get_data(surface) +
+                                  y * cairo_image_surface_get_stride(surface));
+    for (int x = 0; x < w; x++) {
+      int hidden = masked;
+      double samples[4];
+      for (int i = 0; i < n; i++) {
+        int bit = (x * n + i) * bits, s = (row[bit / 8] >> (8 - bits - bit % 8)) & max;
+        if (hidden && (s < bounds[2 * i] || s > bounds[2 * i + 1])) {
+          hidden = 0;
+        }
+        samples[i] = range[2 * i] + s * (range[2 * i + 1] - range[2 * i]) / max;
+      }
+      Color c = {0};
+      color(&c, samples, n);
+      uint32_t pixel = 255;
+      for (int j = 0; j < 3; j++) {
+        pixel = (pixel << 8) | (unsigned)round(255 * c.rgb[j]);
+      }
+      dest[x] = hidden ? 0 : pixel;
+    }
+  }
+  cairo_surface_mark_dirty(surface);
+  cairo_t *cr = p->canvas->cr;
+  cairo_save(cr);
+  cairo_translate(cr, 0, 1);
+  cairo_scale(cr, 1. / w, -1. / h);
+  cairo_set_source_surface(cr, surface, 0, 0);
+  cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+  cairo_paint_with_alpha(cr, p->s.fill.alpha);
+  cairo_restore(cr);
+  cairo_surface_destroy(surface);
+}
+
+static void inline_image(Painter *p, Cursor *c) {
+  Document *d = p->canvas->d;
+  int w = 0, h = 0, bits = 8, n = 1;
+  for (int i = 0; i < 64; i++) {
+    if (accept(c, "ID")) {
+      if (c->p == c->end || !space(*c->p)) {
+        break;
+      }
+      if (*c->p++ == '\r' && c->p < c->end && *c->p == '\n') {
+        c->p++;
+      }
+      size_t size = image_size(w, h, n, bits);
+      if (!size || size > (size_t)(c->end - c->p)) {
+        break;
+      }
+      Cursor data = *c;
+      c->p += size;
+      if (!accept(c, "EI")) {
+        break;
+      }
+      image(p, data, w, h, n, bits, NULL, NULL);
+      return;
+    }
+    Node *key = parse(d, c, 0, 1), *v = parse(d, c, 0, 1);
+    if (!key || !v) {
+      break;
+    }
+    if (named(key, "Width") || named(key, "W")) {
+      w = whole(v, 0);
+    } else if (named(key, "Height") || named(key, "H")) {
+      h = whole(v, 0);
+    } else if (named(key, "BitsPerComponent") || named(key, "BPC")) {
+      bits = whole(v, 0);
+    } else if (named(key, "CS") || named(key, "ColorSpace")) {
+      n = components(v);
+    }
+  }
+  d->error = 1;
+}
+
+static void commands(Painter *, Cursor);
+
+static void nested(Painter *p, Node *s, Node *resources, int clip) {
+  Canvas *canvas = p->canvas;
+  Document *d = canvas->d;
+  cairo_t *cr = canvas->cr;
+  if (canvas->depth >= 12 || !s || s->kind != Stream) {
+    return;
+  }
+  Cursor c = payload(d, s);
+  if (!c.p) {
+    return;
+  }
+  Painter *child = calloc(1, sizeof *child);
+  if (!child) {
+    d->error = 1;
+    return;
+  }
+  child->canvas = canvas;
+  child->s = p->s;
+  child->resources = resources ? resources : p->resources;
+  cairo_path_t *path = cairo_copy_path(cr);
+  cairo_new_path(cr);
+  cairo_save(cr);
+  double a[6];
+  if (numbers(d, get(d, s, "Matrix"), a, 6)) {
+    matrix(cr, a);
+  }
+  if (clip && numbers(d, get(d, s, "BBox"), a, 4)) {
+    cairo_rectangle(cr, a[0], a[1], a[2] - a[0], a[3] - a[1]);
+    cairo_clip(cr);
+  }
+  canvas->depth++;
+  commands(child, c);
+  canvas->depth--;
+  while (child->level > 0) {
+    child->level--;
+    cairo_restore(cr);
+  }
+  if (child->letters) {
+    cairo_path_destroy(child->letters);
+  }
+  free(child);
+  cairo_restore(cr);
+  cairo_new_path(cr);
+  cairo_append_path(cr, path);
+  cairo_path_destroy(path);
+}
+
+static void xobject(Painter *p, Node *s) {
+  Document *d = p->canvas->d;
+  Node *type = get(d, s, "Subtype");
+  if (named(type, "Form")) {
+    nested(p, s, get(d, s, "Resources"), 1);
+  } else if (named(type, "Image")) {
+    image(p, payload(d, s), whole(get(d, s, "Width"), 0), whole(get(d, s, "Height"), 0),
+          components(get(d, s, "ColorSpace")), whole(get(d, s, "BitsPerComponent"), 8),
+          get(d, s, "Decode"), get(d, s, "Mask"));
+  }
+}
+
+static void append_text(Canvas *canvas, const char *s) {
+  size_t n = strlen(s);
+  if (canvas->used + n > 1048576) {
+    canvas->d->error = 1;
+    return;
+  }
+  if (canvas->used + n + 1 > canvas->capacity) {
+    size_t cap = 2 * (canvas->used + n + 1) + 64;
+    char *next = realloc(canvas->text, cap);
+    if (!next) {
+      canvas->d->error = 1;
+      return;
+    }
+    canvas->text = next;
+    canvas->capacity = cap;
+  }
+  memcpy(canvas->text + canvas->used, s, n + 1);
+  canvas->used += n;
+}
+
+static void move_text(Painter *p, double x, double y) {
+  cairo_matrix_translate(&p->line, x, y);
+  p->text = p->line;
+}
+
+static Node *char_proc(Document *d, Node *font, int ch) {
+  Node *diff = get(d, get(d, font, "Encoding"), "Differences");
+  int code = -1;
+  for (Node *i = diff ? diff->first : NULL; i; i = i->next) {
+    if (i->kind == Integer) {
+      code = whole(i, -1);
+    } else if (i->kind == Name && code >= 0 && code <= 255) {
+      if (code++ == ch) {
+        return get(d, get(d, font, "CharProcs"), i->str);
+      }
+    }
+  }
+  return NULL;
+}
+
+static void glyph_path(cairo_t *cr, const short *g) {
+  while (*g) {
+    int op = *g++;
+    if (op == 1) {
+      cairo_move_to(cr, g[0], g[1]);
+      g += 2;
+    } else if (op == 2) {
+      cairo_line_to(cr, g[0], g[1]);
+      g += 2;
+    } else if (op == 3) {
+      cairo_curve_to(cr, g[0], g[1], g[2], g[3], g[4], g[5]);
+      g += 6;
+    } else {
+      cairo_close_path(cr);
+    }
+  }
+}
+
+static void show_text(Painter *p, Node *v) {
+  if (!v || v->kind != String) {
+    return;
+  }
+  Canvas *canvas = p->canvas;
+  Document *d = canvas->d;
+  cairo_t *cr = canvas->cr;
+  State *s = &p->s;
+  char *str = decode_text(v);
+  if (!str) {
+    d->error = 1;
+    return;
+  }
+  append_text(canvas, str);
+  free(str);
+  Node *font = s->font, *base = get(d, font, "BaseFont"),
+       *widths = get(d, font, "Widths");
+  int first = whole(get(d, font, "FirstChar"), 0);
+  int mono = base && base->kind == Name && strstr(base->str, "Courier");
+  int type3 = named(get(d, font, "Subtype"), "Type3");
+  cairo_path_t *old = cairo_copy_path(cr);
+  cairo_new_path(cr);
+  for (size_t i = 0; i < v->len && !d->error; i++) {
+    if ((d->work += 32) > 5000000) {
+      d->error = 1;
+      break;
+    }
+    int ch = (unsigned char)v->str[i];
+    const short *glyph =
+        mono ? Mono_paths + Mono_offsets[ch] : Sans_paths + Sans_offsets[ch];
+    double advance = glyph[0] / 2048.;
+    if (first >= 0 && first <= ch) {
+      advance = num(at(d, widths, ch - first), advance * 1000) / 1000;
+    }
+    if (s->size && s->scale && s->mode != 3) {
+      cairo_save(cr);
+      cairo_transform(cr, &p->text);
+      cairo_translate(cr, 0, s->rise);
+      cairo_scale(cr, s->size * s->scale, s->size);
+      if (type3) {
+        double m[6] = {.001, 0, 0, .001, 0, 0};
+        numbers(d, get(d, font, "FontMatrix"), m, 6);
+        matrix(cr, m);
+        nested(p, char_proc(d, font, ch), get(d, font, "Resources"), 0);
+      } else {
+        cairo_scale(cr, 1. / 2048, 1. / 2048);
+        glyph_path(cr, glyph + 1);
+      }
+      cairo_restore(cr);
+    }
+    cairo_matrix_translate(
+        &p->text,
+        (s->size * advance + s->spacing + (ch == 32 ? s->word : 0)) * s->scale, 0);
+  }
+  if ((s->mode & 3) == 0 || (s->mode & 3) == 2) {
+    source_color(cr, s->fill);
+    cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+    cairo_fill_preserve(cr);
+  }
+  if ((s->mode & 3) == 1 || (s->mode & 3) == 2) {
+    source_color(cr, s->stroke);
+    cairo_stroke_preserve(cr);
+  }
+  if (s->mode >= 4) {
+    if (p->letters) {
+      cairo_append_path(cr, p->letters);
+      cairo_path_destroy(p->letters);
+    }
+    p->letters = cairo_copy_path(cr);
+  }
+  cairo_new_path(cr);
+  cairo_append_path(cr, old);
+  cairo_path_destroy(old);
+}
+
+static void commands(Painter *p, Cursor c) {
+  Document *d = p->canvas->d;
+  cairo_t *cr = p->canvas->cr;
+  State *s = &p->s;
+  Node *args[64] = {0};
+  double a[64] = {0};
+  int n = 0;
+  while (c.p < c.end && !d->error) {
+    skip(&c);
+    if (c.p == c.end) {
+      break;
+    }
+    Node *v = parse(d, &c, 0, 1);
+    if (!v) {
+      d->error = 1;
+      break;
+    }
+    if (v->kind != Operator) {
+      if (n >= 64) {
+        d->error = 1;
+        break;
+      }
+      args[n] = v;
+      a[n++] = num(v, 0);
+      continue;
+    }
+    const char *op = v->str;
+    Node *arg = n ? args[0] : NULL;
+    const char *name = arg && arg->kind == Name ? arg->str : NULL;
+#define IS(x) (!strcmp(op, x))
+    if (IS("q")) {
+      if (p->level == 48) {
+        d->error = 1;
+        break;
+      }
+      p->saved[p->level++] = *s;
+      cairo_save(cr);
+    } else if (IS("Q") && p->level) {
+      *s = p->saved[--p->level];
+      cairo_restore(cr);
+    } else if (IS("cm") && n == 6) {
+      matrix(cr, a);
+    } else if (IS("m") && n == 2) {
+      cairo_move_to(cr, a[0], a[1]);
+    } else if (IS("l") && n == 2) {
+      cairo_line_to(cr, a[0], a[1]);
+    } else if (IS("c") && n == 6) {
+      cairo_curve_to(cr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    } else if (IS("v") && n == 4) {
+      double x, y;
+      cairo_get_current_point(cr, &x, &y);
+      cairo_curve_to(cr, x, y, a[0], a[1], a[2], a[3]);
+    } else if (IS("y") && n == 4) {
+      cairo_curve_to(cr, a[0], a[1], a[2], a[3], a[2], a[3]);
+    } else if (IS("re") && n == 4) {
+      cairo_rectangle(cr, a[0], a[1], a[2], a[3]);
+    } else if (IS("h")) {
+      cairo_close_path(cr);
+    } else if (IS("W") || IS("W*")) {
+      p->clip = IS("W") ? 1 : 2;
+    } else if (IS("n") || IS("s") || IS("S") || IS("f") || IS("F") || IS("f*") ||
+               IS("B") || IS("B*") || IS("b") || IS("b*")) {
+      if (*op == 's' || *op == 'b') {
+        cairo_close_path(cr);
+      }
+      paint_path(p, strchr("fFbB", *op) != NULL, strchr("sSbB", *op) != NULL,
+                 op[1] == '*');
+    } else if (IS("w") && n) {
+      cairo_set_line_width(cr, a[0] > 0 ? a[0] : .5);
+    } else if (IS("M") && n) {
+      cairo_set_miter_limit(cr, a[0]);
+    } else if (IS("j") && n && a[0] >= 0 && a[0] <= 2) {
+      cairo_set_line_join(cr, (int)a[0]);
+    } else if (IS("J") && n && a[0] >= 0 && a[0] <= 2) {
+      cairo_set_line_cap(cr, (int)a[0]);
+    } else if (IS("d") && n == 2) {
+      dash(d, cr, arg, a[1]);
+    } else if (IS("gs")) {
+      graphics_state(p, get(d, get(d, p->resources, "ExtGState"), name));
+    } else if (IS("cs") || IS("CS")) {
+      Node *cs = get(d, get(d, p->resources, "ColorSpace"), name);
+      Color *col = IS("cs") ? &s->fill : &s->stroke;
+      col->components = components(cs ? cs : arg);
+      memset(col->rgb, 0, sizeof col->rgb);
+    } else if (IS("g") || IS("G") || IS("rg") || IS("RG") || IS("k") || IS("K") ||
+               IS("sc") || IS("SC") || IS("scn") || IS("SCN")) {
+      Color *col = *op >= 'a' ? &s->fill : &s->stroke;
+      int count = (*op == 's' || *op == 'S') ? col->components : n;
+      if (n == count && (n == 1 || n == 3 || n == 4)) {
+        color(col, a, n);
+      }
+    } else if (IS("Do")) {
+      xobject(p, get(d, get(d, p->resources, "XObject"), name));
+    } else if (IS("BI")) {
+      inline_image(p, &c);
+    } else if (IS("sh")) {
+      shading(p, get(d, get(d, p->resources, "Shading"), name));
+    } else if (IS("BT")) {
+      cairo_matrix_init_identity(&p->line);
+      p->text = p->line;
+    } else if (IS("ET") && p->letters) {
+      cairo_append_path(cr, p->letters);
+      cairo_path_destroy(p->letters);
+      p->letters = NULL;
+      cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+      cairo_clip(cr);
+    } else if (IS("Tf") && n == 2) {
+      s->font = get(d, get(d, p->resources, "Font"), name);
+      s->size = a[1];
+    } else if (IS("Tm") && n == 6) {
+      cairo_matrix_init(&p->line, a[0], a[1], a[2], a[3], a[4], a[5]);
+      p->text = p->line;
+    } else if ((IS("Td") || IS("TD")) && n == 2) {
+      if (IS("TD")) {
+        s->leading = -a[1];
+      }
+      move_text(p, a[0], a[1]);
+    } else if (IS("Ts") && n) {
+      s->rise = a[0];
+    } else if (IS("TL") && n) {
+      s->leading = a[0];
+    } else if (IS("T*")) {
+      move_text(p, 0, -s->leading);
+    } else if (IS("Tc") && n) {
+      s->spacing = a[0];
+    } else if (IS("Tw") && n) {
+      s->word = a[0];
+    } else if (IS("Tz") && n) {
+      s->scale = a[0] / 100;
+    } else if (IS("Tr") && n) {
+      s->mode = whole(arg, 0);
+    } else if ((IS("Tj") || IS("'") || IS("\"")) && n) {
+      if (IS("\"") && n == 3) {
+        s->word = a[0];
+        s->spacing = a[1];
+      }
+      if (!IS("Tj")) {
+        move_text(p, 0, -s->leading);
+      }
+      show_text(p, args[n - 1]);
+    } else if (IS("TJ") && arg && arg->kind == Array) {
+      for (Node *item = arg->first; item; item = item->next) {
+        if (numeric(item)) {
+          cairo_matrix_translate(&p->text, -item->number * s->size * s->scale / 1000,
+                                 0);
+        } else {
+          show_text(p, item);
+        }
+      }
+    }
+#undef IS
+    n = 0;
+  }
+}
+
+static void appearances(Painter *p, Node *list, Node *catalog) {
+  if (!list || list->kind != Array) {
+    return;
+  }
+  Document *d = p->canvas->d;
+  cairo_t *cr = p->canvas->cr;
+  Node *off = get(d, get(d, get(d, catalog, "OCProperties"), "D"), "OFF");
+  for (Node *it = list->first; it && !d->error; it = it->next) {
+    Node *note = resolve(d, it);
+    if (whole(get(d, note, "F"), 0) & 35) {
+      continue;
+    }
+    Node *oc = get(d, note, "OC");
+    int hidden = 0;
+    if (oc && off) {
+      for (Node *i = off->first; i; i = i->next) {
+        if (++d->work > 5000000) {
+          d->error = 1;
+          break;
+        }
+        if (resolve(d, i) == oc) {
+          hidden = 1;
+          break;
+        }
+      }
+    }
+    if (hidden) {
+      continue;
+    }
+    Node *s = get(d, get(d, note, "AP"), "N"), *state = get(d, note, "AS");
+    if (s && s->kind == Dict && state && state->kind == Name) {
+      s = get(d, s, state->str);
+    }
+    double r[4], box[4];
+    if (!numbers(d, get(d, note, "Rect"), r, 4) ||
+        !numbers(d, get(d, s, "BBox"), box, 4) || box[2] <= box[0] ||
+        box[3] <= box[1] || r[2] <= r[0] || r[3] <= r[1]) {
+      continue;
+    }
+    cairo_save(cr);
+    cairo_translate(cr, r[0], r[1]);
+    cairo_scale(cr, (r[2] - r[0]) / (box[2] - box[0]),
+                (r[3] - r[1]) / (box[3] - box[1]));
+    cairo_translate(cr, -box[0], -box[1]);
+    nested(p, s, get(d, s, "Resources"), 1);
+    cairo_restore(cr);
+  }
+}
+
+static int render_page(Document *d, int index, int edge, PdfPage *page) {
+  Node *catalog = get(d, d->trailer, "Root"), *tree = get(d, catalog, "Pages");
+  page->count = whole(get(d, tree, "Count"), 0);
+  PageInfo info = {0};
+  if (index >= page->count || !page_tree(d, tree, &index, (PageInfo){0}, &info, 0)) {
+    return 0;
+  }
+  double box[4], crop[4];
+  if (!numbers(d, info.media, box, 4)) {
+    return 0;
+  }
+  if (numbers(d, info.crop, crop, 4)) {
+    for (int i = 0; i < 2; i++) {
+      box[i] = fmax(box[i], crop[i]);
+      box[i + 2] = fmin(box[i + 2], crop[i + 2]);
+    }
+  }
+  double w = box[2] - box[0], h = box[3] - box[1];
+  if (!(w > 0 && h > 0)) {
+    return 0;
+  }
+  int rotation = (info.rotation % 360 + 360) % 360;
+  if (rotation % 90) {
+    return 0;
+  }
+  page->width = rotation % 180 ? h : w;
+  page->height = rotation % 180 ? w : h;
+  double scale = edge / fmax(w, h);
+  if (!isfinite(scale)) {
+    return 0;
+  }
+  page->surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
+                                             (int)fmax(1, round(page->width * scale)),
+                                             (int)fmax(1, round(page->height * scale)));
+  cairo_t *cr = cairo_create(page->surface);
+  cairo_set_source_rgb(cr, 1, 1, 1);
+  cairo_paint(cr);
+  cairo_scale(cr, scale, scale);
+  if (rotation == 90) {
+    cairo_matrix_t m = {0, 1, 1, 0, 0, 0};
+    cairo_transform(cr, &m);
+  } else if (rotation == 180) {
+    cairo_translate(cr, w, 0);
+    cairo_scale(cr, -1, 1);
+  } else if (rotation == 270) {
+    cairo_matrix_t m = {0, -1, -1, 0, h, w};
+    cairo_transform(cr, &m);
+  } else {
+    cairo_translate(cr, 0, h);
+    cairo_scale(cr, 1, -1);
+  }
+  cairo_translate(cr, -box[0], -box[1]);
+  cairo_set_line_width(cr, 1);
+  Canvas canvas = {.d = d, .cr = cr};
+  Painter p = {.canvas = &canvas, .resources = info.resources};
+  p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
+  p.s.fill.components = p.s.stroke.components = 1;
+  Node *contents = get(d, info.page, "Contents");
+  cairo_save(cr);
+  State initial = p.s;
+  for (Node *i = contents && contents->kind == Array ? contents->first : contents;
+       i && !d->error; i = contents->kind == Array ? i->next : NULL) {
+    Cursor c = payload(d, resolve(d, i));
+    if (!c.p) {
+      d->error = 1;
+      break;
+    }
+    commands(&p, c);
+  }
+  while (p.level > 0) {
+    p.level--;
+    cairo_restore(cr);
+  }
+  if (p.letters) {
+    cairo_path_destroy(p.letters);
+  }
+  cairo_restore(cr);
+  p.s = initial;
+  cairo_new_path(cr);
+  Node *notes = get(d, info.page, "Annots");
+  pdf_annotations(d, notes, page);
+  appearances(&p, notes, catalog);
+  page->text = canvas.text ? canvas.text : copy_text("");
+  int ok = page->text && !d->error && !cairo_status(cr) &&
+           !cairo_surface_status(page->surface);
+  cairo_destroy(cr);
+  return ok;
 }
 
 int pdf_read_page(const unsigned char *bytes, size_t length, int index, int edge,
                   PdfPage *out) {
-  if (!bytes || !out || !length || length > 64u * 1024u * 1024u || index < 0 ||
-      edge < 1 || edge > 4096) {
+  if (!out || index < 0 || edge <= 0 || edge > 4096) {
     return 0;
   }
-  const Reader *api = provider();
-  if (!api) {
-    return 0;
-  }
-  GBytes *input = g_bytes_new_static(bytes, length);
-  PopplerDocument *doc = api->open(input, NULL, NULL);
-  g_bytes_unref(input);
-  if (!doc) {
-    return 0;
-  }
-  PdfPage result = {.count = api->count(doc)};
-  PopplerPage *page = index < result.count ? api->page(doc, index) : NULL;
-  int ok = 0;
-  if (page) {
-    api->size(page, &result.width, &result.height);
-    double scale = edge / fmax(result.width, result.height);
-    if (isfinite(scale) && scale > 0 && result.width > 0 && result.height > 0) {
-      int w = (int)fmax(1, round(result.width * scale));
-      int h = (int)fmax(1, round(result.height * scale));
-      result.surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
-      cairo_t *draw = cairo_create(result.surface);
-      cairo_set_source_rgb(draw, 1, 1, 1);
-      cairo_paint(draw);
-      cairo_scale(draw, scale, scale);
-      api->render(page, draw);
-      ok = cairo_status(draw) == CAIRO_STATUS_SUCCESS &&
-           cairo_surface_status(result.surface) == CAIRO_STATUS_SUCCESS;
-      cairo_destroy(draw);
-      pdf_annotations(bytes, length, index, &result);
-      result.text = api->text(page);
-      if (!result.text) {
-        result.text = g_strdup("");
-      }
-    }
-    g_object_unref(page);
-  }
-  g_object_unref(doc);
+  Document d = {0};
+  PdfPage page = {0};
+  int ok = open_doc(&d, bytes, length) && render_page(&d, index, edge, &page);
+  release_doc(&d);
   if (!ok) {
-    pdf_page_clear(&result);
+    pdf_page_clear(&page);
     return 0;
   }
-  *out = result;
+  *out = page;
   return 1;
 }

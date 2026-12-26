@@ -49,20 +49,12 @@ typedef struct {
 
 #include "object_model.inc"
 
-typedef struct {
-  const PdfDictionary *api;
-  PdfData doc;
-  const ObjectModel *model;
-  size_t remaining;
-  PdfFields result;
-} ObjectReader;
-
 void pdf_fields_clear(PdfFields *result) {
   for (size_t i = 0; i < result->count; ++i) {
-    g_free(result->fields[i].key);
-    g_free(result->fields[i].value);
+    free(result->fields[i].key);
+    free(result->fields[i].value);
   }
-  g_free(result->fields);
+  free(result->fields);
   *result = (PdfFields){0};
 }
 
@@ -88,303 +80,250 @@ static int permitted_name(const char *names, const char *value) {
   return 0;
 }
 
-static char *array_value(ObjectReader *r, PdfObject obj, unsigned types) {
-  int n = r->api->count(r->doc, obj);
-  if (types & PT_ARRAY) {
-    return g_strdup_printf("%d", n);
-  }
-  if (!((n == 4 && (types & PT_RECTANGLE)) || (n == 6 && (types & PT_MATRIX)))) {
+#include "pdf_text.h"
+
+static char *field_string(Node *v, unsigned types) {
+  if (v->len > MAX_FIELD_BYTES) {
     return NULL;
   }
-  GString *values = g_string_new(NULL);
-  for (int i = 0; i < n; ++i) {
-    double number;
-    char buffer[G_ASCII_DTOSTR_BUF_SIZE];
-    if (!r->api->number(r->doc, r->api->item(r->doc, obj, i), &number) ||
-        !isfinite(number)) {
-      g_string_free(values, TRUE);
+  if ((types & PT_DATE) && v->len >= 2 && !memcmp(v->str, "D:", 2)) {
+    return decode_text(v);
+  }
+  if (types & PT_STRING_ASCII) {
+    size_t i = 0;
+    while (i < v->len && v->str[i] && (unsigned char)v->str[i] < 128) {
+      i++;
+    }
+    if (i == v->len) {
+      return copy_bytes(v->str, i);
+    }
+  }
+  if (types & (PT_STRING | PT_STRING_BYTE)) {
+    char *s = malloc(2 * v->len + 1);
+    if (!s) {
       return NULL;
     }
-    if (i) {
-      g_string_append_c(values, ' ');
+    const char *hex = "0123456789abcdef";
+    for (size_t i = 0; i < v->len; i++) {
+      unsigned x = (unsigned char)v->str[i];
+      s[2 * i] = hex[x >> 4];
+      s[2 * i + 1] = hex[x & 15];
     }
-    g_string_append(values, g_ascii_dtostr(buffer, sizeof buffer, number));
+    s[2 * v->len] = 0;
+    return s;
   }
-  return g_string_free(values, FALSE);
+  return types & (PT_DATE | PT_STRING_TEXT) ? decode_text(v) : NULL;
 }
 
-static char *field_string(const char *bytes, size_t length, unsigned types) {
-  if (length > MAX_FIELD_BYTES) {
-    return NULL;
+static size_t decimal(char *buf, size_t size, double value) {
+  int n = snprintf(buf, size, "%.15g", value);
+  if (n < 0 || (size_t)n >= size) {
+    return 0;
   }
-  if (types & (PT_STRING_BYTE | PT_STRING)) {
-    static const char hex[] = "0123456789abcdef";
-    char *encoded = g_malloc(2 * length + 1);
-    for (size_t i = 0; i < length; ++i) {
-      unsigned byte = (unsigned char)bytes[i];
-      encoded[2 * i] = hex[byte >> 4];
-      encoded[2 * i + 1] = hex[byte & 15];
-    }
-    encoded[2 * length] = 0;
-    return encoded;
+  char *comma = strchr(buf, ',');
+  if (comma) {
+    *comma = '.';
   }
-  if (!g_utf8_validate(bytes, length, NULL) ||
-      ((types & PT_STRING_ASCII) && !g_str_is_ascii(bytes))) {
-    return NULL;
-  }
-  return g_strndup(bytes, length);
+  return (size_t)n;
 }
 
-/* Return decoded scalars and bounded summaries of composite values. Never
- * recursively expand references, execute actions or decompress embedded files. */
-static int decode_field(ObjectReader *r, PdfObject obj, const FieldRule *rule,
-                        PdfField *f) {
-  const PdfDictionary *a = r->api;
-  PdfData d = r->doc;
-  unsigned types = rule->types;
-  f->object_number = a->id(d, obj);
-  f->generation = a->generation(d, obj);
-  f->status = "type";
+static void decode_field(Document *d, Node *v, const FieldRule *rule, PdfField *f) {
+  static const char *names[] = {"null",   "boolean", "integer",    "number",
+                                "name",   "string",  "dictionary", "array",
+                                "stream", "unknown", "unknown"};
+  unsigned t = rule->types;
+  f->object_number = v->id;
+  f->generation = v->gen;
   f->type = "unknown";
-  if ((rule->reference == INDIRECT && !f->object_number) ||
-      (rule->reference == DIRECT && f->object_number)) {
+  if ((rule->reference == DIRECT && v->id) || (rule->reference == INDIRECT && !v->id)) {
     f->status = "reference";
-    return 1;
+    return;
   }
-  const char *text;
-  size_t size;
-  long long integer;
-  int boolean;
-  double number;
-  if (a->null_value(d, obj)) {
-    f->type = "null";
-    if (types & PT_NULL) {
-      f->value = g_strdup("null");
+  f->type = names[v->kind];
+  f->status = "type";
+  char buf[256] = {0};
+  switch (v->kind) {
+  case Null:
+    if (t & PT_NULL) {
+      f->value = copy_text("null");
     }
-  } else if (a->array(d, obj)) {
-    f->type = "array";
-    f->value = array_value(r, obj, types);
-  } else if (a->dict(d, obj)) {
-    f->type = "dictionary";
-    if (types & (PT_DICTIONARY | PT_NAME_TREE | PT_NUMBER_TREE)) {
-      int count = 0;
-      a->keys(d, obj);
-      while (a->more(d)) {
-        if (++count > MAX_FIELDS || !a->next(d)) {
-          return 0;
-        }
-      }
-      f->value = g_strdup_printf("%d", count);
+    break;
+  case Boolean:
+    if (t & PT_BOOLEAN) {
+      f->value = copy_text(v->number ? "true" : "false");
     }
-  } else if (a->stream(d, obj)) {
-    f->type = "stream";
-    if ((types & PT_STREAM) &&
-        a->integer(d, a->key(d, a->stream_dict(d, obj), "/Length"), &integer) &&
-        integer >= 0) {
-      f->value = g_strdup_printf("%lld", integer);
+    break;
+  case Integer:
+    if (t & (PT_INTEGER | PT_NUMBER | PT_BITMASK)) {
+      snprintf(buf, sizeof buf, "%.0f", v->number);
     }
-  } else if (a->name(d, obj, &text, &size)) {
-    f->type = "name";
-    if ((types & PT_NAME) && size && text[0] == '/' && size <= MAX_FIELD_BYTES &&
-        g_utf8_validate(text, size, NULL)) {
-      f->value = g_strndup(text + 1, size - 1);
-      if (!permitted_name(rule->names, f->value)) {
+    break;
+  case Real:
+    if (t & PT_NUMBER) {
+      decimal(buf, sizeof buf, v->number);
+    }
+    break;
+  case Name:
+    if (t & PT_NAME) {
+      f->value = copy_text(v->str);
+      if (!permitted_name(rule->names, v->str)) {
         f->status = "choice";
-        return 1;
+        return;
       }
     }
-  } else if (a->boolean(d, obj, &boolean)) {
-    f->type = "boolean";
-    if (types & PT_BOOLEAN) {
-      f->value = g_strdup(boolean ? "true" : "false");
-    }
-  } else if (a->integer(d, obj, &integer)) {
-    f->type = "integer";
-    if (types & (PT_NUMBER | PT_INTEGER | PT_BITMASK)) {
-      f->value = g_strdup_printf("%lld", integer);
-    }
-  } else if (a->number(d, obj, &number)) {
-    f->type = "number";
-    if ((types & PT_NUMBER) && isfinite(number)) {
-      char buffer[G_ASCII_DTOSTR_BUF_SIZE];
-      f->value = g_strdup(g_ascii_dtostr(buffer, sizeof buffer, number));
-    }
-  } else if (a->raw(d, obj, &text, &size)) {
-    f->type = "string";
-    if (types &
-        (PT_STRING | PT_STRING_BYTE | PT_STRING_ASCII | PT_STRING_TEXT | PT_DATE)) {
-      if (size > MAX_FIELD_BYTES) {
-        return 0;
-      }
-      /* A union may allow arbitrary bytes alongside a more specific text
-       * representation. Never transcode binary data through PDFDocEncoding. */
-      if (types & (PT_STRING_BYTE | PT_STRING)) {
-        if ((types & PT_DATE) && size >= 2 && !memcmp(text, "D:", 2)) {
-          types = PT_DATE;
-        } else if ((types & PT_STRING_ASCII) && !memchr(text, 0, size) &&
-                   g_str_is_ascii(text)) {
-          types = PT_STRING_ASCII;
-        } else {
-          types = PT_STRING_BYTE;
+    break;
+  case String:
+    f->value = field_string(v, t);
+    break;
+  case Array:
+    if (t & PT_ARRAY) {
+      snprintf(buf, sizeof buf, "%d", v->count);
+    } else if ((v->count == 4 && (t & PT_RECTANGLE)) ||
+               (v->count == 6 && (t & PT_MATRIX))) {
+      double a[6];
+      if (numbers(d, v, a, v->count)) {
+        size_t pos = 0;
+        for (int i = 0; i < v->count; i++) {
+          if (i) {
+            buf[pos++] = ' ';
+          }
+          pos += decimal(buf + pos, sizeof buf - pos, a[i]);
         }
       }
-      if ((types & (PT_STRING_TEXT | PT_DATE)) && !a->text(d, obj, &text, &size)) {
-        return 0;
-      }
-      f->value = field_string(text, size, types);
     }
+    break;
+  case Dict:
+    if (t & (PT_DICTIONARY | PT_NAME_TREE | PT_NUMBER_TREE)) {
+      snprintf(buf, sizeof buf, "%d", v->count);
+    }
+    break;
+  case Stream:
+    if (t & PT_STREAM) {
+      snprintf(buf, sizeof buf, "%zu", (size_t)(v->bytes.end - v->bytes.p));
+    }
+    break;
+  default:
+    break;
+  }
+  if (*buf) {
+    f->value = copy_text(buf);
   }
   if (f->value) {
     f->status = "ok";
   }
+}
+
+static int append_field(Document *d, PdfFields *out, const FieldRule *rule,
+                        const char *key, Node *v, size_t *budget) {
+  if (out->count >= MAX_FIELDS) {
+    return 0;
+  }
+  PdfField *f = out->fields + out->count++;
+  f->key = copy_text(key);
+  f->declaration = rule->key;
+  if (!v) {
+    f->type = "null";
+    f->status = rule->required ? "missing" : "absent";
+  } else {
+    decode_field(d, v, rule, f);
+  }
+  size_t n = strlen(key) + (f->value ? strlen(f->value) : 0);
+  if (!f->key || n > *budget) {
+    return 0;
+  }
+  *budget -= n;
   return 1;
 }
 
-static int append_field(ObjectReader *r, const FieldRule *rule, const char *key,
-                        PdfObject obj, int present) {
-  if (r->result.count >= MAX_FIELDS) {
+static int read_container(Document *d, Node *obj, const ObjectModel *model,
+                          PdfFields *out) {
+  if (!obj) {
     return 0;
   }
-  PdfField *field = &r->result.fields[r->result.count++];
-  field->key = g_strdup(key);
-  field->declaration = rule->key;
-  if (!present) {
-    field->type = "null";
-    field->status = rule->required ? "missing" : "absent";
-  } else if (!decode_field(r, obj, rule, field)) {
-    return 0;
-  }
-  size_t used = strlen(key) + (field->value ? strlen(field->value) : 0);
-  if (used > r->remaining) {
-    return 0;
-  }
-  r->remaining -= used;
-  return 1;
-}
-
-static int read_array_model(ObjectReader *r, PdfObject obj) {
-  const ObjectModel *model = r->model;
-  int n = r->api->count(r->doc, obj);
-  if (n < 0 || n > MAX_FIELDS) {
-    return 0;
-  }
+  size_t budget = MAX_DECODED_BYTES;
   const FieldRule *rules = field_rules + model->first;
-  int repeat = model->repeat;
-  if (!strcmp(rules[model->count - 1].key, "*")) {
-    repeat = 1;
-  }
-  int start = model->count - repeat;
-  int limit = MAX(n, start);
-  for (int i = 0; i < limit; ++i) {
-    if (i >= start && !repeat) {
-      break;
-    }
-    const FieldRule *rule = &rules[i < start ? i : start + (i - start) % repeat];
-    char key[16];
-    g_snprintf(key, sizeof key, "%d", i);
-    PdfObject value = i < n ? r->api->item(r->doc, obj, i) : 0;
-    if (!append_field(r, rule, key, value, i < n)) {
+  if (model->container == PDF_ARRAY) {
+    if (obj->kind != Array || obj->count > MAX_FIELDS) {
       return 0;
     }
-  }
-  return 1;
-}
-
-static int read_dictionary_model(ObjectReader *r, PdfObject obj) {
-  const PdfDictionary *a = r->api;
-  PdfData d = r->doc;
-  const FieldRule *rules = field_rules + r->model->first;
-  const FieldRule *wildcard = NULL;
-  for (int i = 0; i < r->model->count; ++i) {
-    const FieldRule *rule = rules + i;
-    if (!strcmp(rule->key, "*")) {
-      wildcard = rule;
-      continue;
+    int repeat = model->repeat;
+    if (!strcmp(rules[model->count - 1].key, "*")) {
+      repeat = 1;
     }
-    char key[64];
-    g_snprintf(key, sizeof key, "/%s", rule->key);
-    int present = a->has(d, obj, key);
-    if (!append_field(r, rule, rule->key, present ? a->key(d, obj, key) : 0, present)) {
-      return 0;
-    }
-  }
-  if (!wildcard) {
-    return 1;
-  }
-  /* qpdf has one active dictionary iterator per document. Save the keys
-   * before inspecting values which might themselves be dictionaries. */
-  GPtrArray *keys = g_ptr_array_new_with_free_func(g_free);
-  int ok = 1;
-  size_t remaining = r->remaining;
-  a->keys(d, obj);
-  while (a->more(d)) {
-    const char *key = a->next(d);
-    if (!key || key[0] != '/' || strlen(key) > remaining || keys->len >= MAX_FIELDS ||
-        !g_utf8_validate(key, -1, NULL)) {
-      ok = 0;
-      break;
-    }
-    remaining -= strlen(key);
-    int known = 0;
-    for (int i = 0; i < r->model->count; ++i) {
-      if (!strcmp(rules[i].key, key + 1) && &rules[i] != wildcard) {
-        known = 1;
-        break;
+    int start = model->count - repeat;
+    Node *item = obj->first;
+    for (int i = 0; i < start || (item && repeat); i++) {
+      char key[20];
+      snprintf(key, sizeof key, "%d", i);
+      const FieldRule *rule = rules + (i < start ? i : start + (i - start) % repeat);
+      if (!append_field(d, out, rule, key, resolve(d, item), &budget)) {
+        return 0;
+      }
+      if (item) {
+        item = item->next;
       }
     }
-    if (!known) {
-      g_ptr_array_add(keys, g_strdup(key));
+    return 1;
+  }
+  if (model->container == PDF_STREAM ? obj->kind != Stream
+                                     : obj->kind != Dict && obj != d->trailer) {
+    return 0;
+  }
+  const FieldRule *wild = NULL;
+  for (int i = 0; i < model->count; i++) {
+    const FieldRule *rule = rules + i;
+    if (!strcmp(rule->key, "*")) {
+      wild = rule;
+      continue;
+    }
+    Node *v = get(d, obj, rule->key);
+    if (v && v->kind == Null) {
+      v = NULL;
+    }
+    if (!append_field(d, out, rule, rule->key, v, &budget)) {
+      return 0;
     }
   }
-  for (guint i = 0; ok && i < keys->len; ++i) {
-    const char *key = g_ptr_array_index(keys, i);
-    ok = append_field(r, wildcard, key + 1, a->key(d, obj, key), 1);
+  if (wild) {
+    for (Node *v = obj->first; v; v = v->next) {
+      int known = 0;
+      for (int i = 0; i < model->count; i++) {
+        if (rules + i != wild && !strcmp(rules[i].key, v->key)) {
+          known = 1;
+          break;
+        }
+      }
+      if (!known && !append_field(d, out, wild, v->key, resolve(d, v), &budget)) {
+        return 0;
+      }
+    }
   }
-  g_ptr_array_unref(keys);
-  return ok;
+  return 1;
 }
 
 int pdf_read_object(const unsigned char *bytes, size_t length, int number,
                     int generation, const char *model, PdfFields *out) {
-  if (!out || !bytes || !length || length > 64u * 1024u * 1024u || !model ||
-      number < 0 || generation < 0 || generation > 65535 || (!number && generation)) {
+  if (!out || !model || number < 0 || generation < 0 || generation > 65535 ||
+      (!number && generation)) {
     return 0;
   }
-  const ObjectModel *spec = bsearch(model, object_models, G_N_ELEMENTS(object_models),
-                                    sizeof *object_models, model_compare);
-  const PdfDictionary *api = dictionary_api();
-  if (!spec || !api || !api->object || !api->trailer || !api->stream_dict ||
-      !api->keys || !api->more || !api->next || !api->has || !api->id ||
-      !api->generation || !api->boolean || !api->integer || !api->raw || !api->stream ||
-      !api->null_value) {
-    return 0;
-  }
-  ObjectReader r = {api, api->init(), spec, MAX_DECODED_BYTES, {0}};
-  if (!r.doc) {
-    return 0;
-  }
-  api->silence(r.doc);
-  api->warnings(r.doc, 1);
+  const ObjectModel *spec =
+      bsearch(model, object_models, sizeof object_models / sizeof *object_models,
+              sizeof *object_models, model_compare);
+  Document d = {0};
+  PdfFields result = {0};
   int ok = 0;
-  if (!(api->read(r.doc, "PDF resource", (const char *)bytes, length, NULL) & 2)) {
-    PdfObject obj =
-        number ? api->object(r.doc, number, generation) : api->trailer(r.doc);
-    r.result.fields = g_new0(PdfField, MAX_FIELDS);
-    if (spec->container == PDF_ARRAY && api->array(r.doc, obj)) {
-      ok = read_array_model(&r, obj);
-    } else if (spec->container == PDF_STREAM && api->stream(r.doc, obj)) {
-      ok = read_dictionary_model(&r, api->stream_dict(r.doc, obj));
-    } else if (spec->container == PDF_DICT && api->dict(r.doc, obj)) {
-      ok = read_dictionary_model(&r, obj);
-    }
-    ok = ok && !api->error(r.doc);
+  if (spec && open_doc(&d, bytes, length)) {
+    Node *obj = number ? lookup(&d, number, generation) : d.trailer;
+    result.fields = calloc(MAX_FIELDS, sizeof *result.fields);
+    ok = result.fields && read_container(&d, obj, spec, &result) && !d.error;
   }
-  api->cleanup(&r.doc);
+  release_doc(&d);
   if (!ok) {
-    pdf_fields_clear(&r.result);
+    pdf_fields_clear(&result);
     return 0;
   }
-  *out = r.result;
+  *out = result;
   return 1;
 }
 #endif

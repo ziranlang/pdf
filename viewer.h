@@ -1,0 +1,257 @@
+#ifndef ZIRAN_PDF_VIEWER_H
+#define ZIRAN_PDF_VIEWER_H
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include "reader.h"
+#include <math.h>
+
+typedef struct {
+  unsigned char *data;
+  size_t len, cap;
+} PdfBuffer;
+
+#ifdef __EMSCRIPTEN__
+#define PDF_IMAGE_MIME "image/x-ziran-rgba"
+#else
+#define PDF_IMAGE_MIME "image/png"
+#endif
+
+typedef struct {
+  ZxRuntime *runtime;
+  PdfBuffer image;
+  int base, id;
+} Viewer;
+
+static int load_page(void *state, int id, const unsigned char **bytes, size_t *length,
+                     const char **mime, int *edge) {
+  Viewer *viewer = state;
+  if (!viewer->image.data || viewer->id != id) {
+    return 0;
+  }
+  *bytes = viewer->image.data;
+  *length = viewer->image.len;
+  *mime = PDF_IMAGE_MIME;
+  *edge = 0;
+  return 1;
+}
+
+static void viewer_clear(void *state) {
+  Viewer *viewer = state;
+  if (viewer->image.data) {
+    zx_image_provider_close(viewer->runtime, viewer);
+    free(viewer->image.data);
+  }
+}
+
+#ifdef __EMSCRIPTEN__
+/* The web runtime reads a live provider synchronously as straight RGBA. */
+static int page_image(cairo_surface_t *surface, PdfBuffer *image) {
+  unsigned width = cairo_image_surface_get_width(surface),
+           height = cairo_image_surface_get_height(surface);
+  image->len = 8 + (size_t)width * height * 4;
+  image->data = malloc(image->len);
+  if (!image->data) {
+    return 0;
+  }
+  for (int i = 0; i < 4; i++) {
+    image->data[i] = width >> (8 * i);
+    image->data[4 + i] = height >> (8 * i);
+  }
+  cairo_surface_flush(surface);
+  unsigned char *out = image->data + 8;
+  for (unsigned y = 0; y < height; y++) {
+    const uint32_t *row =
+        (const uint32_t *)(cairo_image_surface_get_data(surface) +
+                           y * cairo_image_surface_get_stride(surface));
+    for (unsigned x = 0; x < width; x++) {
+      uint32_t pixel = row[x];
+      *out++ = pixel >> 16;
+      *out++ = pixel >> 8;
+      *out++ = pixel;
+      *out++ = 255;
+    }
+  }
+  return 1;
+}
+#else
+static cairo_status_t append(void *state, const unsigned char *bytes, unsigned length) {
+  PdfBuffer *b = state;
+  if (length > 100663296 - b->len) {
+    return CAIRO_STATUS_WRITE_ERROR;
+  }
+  if (b->len + length > b->cap) {
+    size_t cap = (b->len + length) * 3 / 2 + 128;
+    unsigned char *data = realloc(b->data, cap);
+    if (!data) {
+      return CAIRO_STATUS_NO_MEMORY;
+    }
+    b->data = data;
+    b->cap = cap;
+  }
+  memcpy(b->data + b->len, bytes, length);
+  b->len += length;
+  return CAIRO_STATUS_SUCCESS;
+}
+
+static int page_image(cairo_surface_t *surface, PdfBuffer *image) {
+  return cairo_surface_write_to_png_stream(surface, append, image) ==
+         CAIRO_STATUS_SUCCESS;
+}
+#endif
+
+static int integer(ZxRuntime *r, ZxValue object, const char *key) {
+  if (object.type != ZX_OBJECT) {
+    return -1;
+  }
+  ZxValue n = zx_get(r, object, zx_utf8(r, key));
+  return n.type == ZX_NUMBER && n.number >= 0 && n.number <= INT_MAX &&
+                 floor(n.number) == n.number
+             ? (int)n.number
+             : -1;
+}
+
+static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
+  ZxValue notes = zx_array(r, NULL, 0);
+  ZxValue keys[] = {
+      zx_utf8(r, "subtype"), zx_utf8(r, "rect"),        zx_utf8(r, "flags"),
+      zx_utf8(r, "name"),    zx_utf8(r, "contents"),    zx_utf8(r, "modified"),
+      zx_utf8(r, "color"),   zx_utf8(r, "borderWidth"), zx_utf8(r, "author"),
+      zx_utf8(r, "subject"), zx_utf8(r, "created"),     zx_utf8(r, "opacity")};
+  for (size_t i = 0; i < page->annotation_count; ++i) {
+    const PdfAnnotation *a = &page->annotations[i];
+    ZxValue rect[] = {zx_number(a->rect[0]), zx_number(a->rect[1]),
+                      zx_number(a->rect[2]), zx_number(a->rect[3])};
+    ZxValue values[] = {zx_utf8(r, a->subtype ? a->subtype : ""),
+                        zx_array(r, rect, 4),
+                        zx_number(a->flags),
+                        zx_utf8(r, a->name ? a->name : ""),
+                        zx_utf8(r, a->contents ? a->contents : ""),
+                        zx_utf8(r, a->modified ? a->modified : ""),
+                        zx_utf8(r, a->color),
+                        zx_number(a->border),
+                        zx_utf8(r, a->author ? a->author : ""),
+                        zx_utf8(r, a->subject ? a->subject : ""),
+                        zx_utf8(r, a->created ? a->created : ""),
+                        zx_number(a->opacity)};
+    zx_set(r, notes, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return notes;
+}
+
+static ZxValue read_fields(ZxRuntime *r, ZxValue request) {
+  int index = integer(r, zx_get(r, request, zx_utf8(r, "source")), "__ziranResource");
+  ZxValue model = zx_get(r, request, zx_utf8(r, "model"));
+  char name[128];
+#ifdef __EMSCRIPTEN__
+  if (index >= 0) {
+    index = zx_web_service_resource(index);
+  }
+#endif
+  if (index < 0 || (unsigned)index >= r->program.resource_count ||
+      model.type != ZX_STRING || !model.heap->length ||
+      model.heap->length >= sizeof name) {
+    return zx_utf8(r, "{}");
+  }
+  for (size_t i = 0; i < model.heap->length; ++i) {
+    if (!model.heap->text[i] || model.heap->text[i] > 127) {
+      return zx_utf8(r, "{}");
+    }
+    name[i] = (char)model.heap->text[i];
+  }
+  name[model.heap->length] = 0;
+  const ZxResource *source = &r->program.resources[index];
+  PdfFields fields = {0};
+  if (!pdf_read_object(source->bytes, source->length, integer(r, request, "number"),
+                       integer(r, request, "generation"), name, &fields)) {
+    return zx_utf8(r, "{}");
+  }
+  ZxValue items = zx_array(r, NULL, 0);
+  ZxValue keys[] = {zx_utf8(r, "key"),       zx_utf8(r, "declaration"),
+                    zx_utf8(r, "type"),      zx_utf8(r, "status"),
+                    zx_utf8(r, "value"),     zx_utf8(r, "objectNumber"),
+                    zx_utf8(r, "generation")};
+  for (size_t i = 0; i < fields.count; ++i) {
+    const PdfField *f = &fields.fields[i];
+    ZxValue values[] = {zx_utf8(r, f->key),
+                        zx_utf8(r, f->declaration),
+                        zx_utf8(r, f->type),
+                        zx_utf8(r, f->status),
+                        zx_utf8(r, f->value ? f->value : ""),
+                        zx_number(f->object_number),
+                        zx_number(f->generation)};
+    zx_set(r, items, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  pdf_fields_clear(&fields);
+  ZxValue key = zx_utf8(r, "fields");
+  ZiranJsonHostResult result = ziran_json_host_write(r, zx_object(r, &key, &items, 1));
+  return result.error ? zx_utf8(r, "{}") : result.value;
+}
+
+static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
+  int index = integer(r, zx_get(r, request, zx_utf8(r, "source")), "__ziranResource");
+#ifdef __EMSCRIPTEN__
+  if (index >= 0) {
+    index = zx_web_service_resource(index);
+  }
+#endif
+  if (index < 0 || (unsigned)index >= r->program.resource_count) {
+    return zx_utf8(r, "{}");
+  }
+  const ZxResource *source = &r->program.resources[index];
+  PdfPage page = {0};
+  if (!pdf_read_page(source->bytes, source->length, integer(r, request, "page"),
+                     integer(r, request, "edge"), &page)) {
+    return zx_utf8(r, "{}");
+  }
+  PdfBuffer image = {0};
+  if (!page_image(page.surface, &image)) {
+    free(image.data);
+    pdf_page_clear(&page);
+    return zx_utf8(r, "{}");
+  }
+  if (!viewer->image.data) {
+    viewer->base = zx_image_provider(r, load_page, NULL, viewer);
+    viewer->id = viewer->base;
+  } else {
+    free(viewer->image.data);
+  }
+  viewer->image = image;
+  viewer->id = viewer->base + (viewer->id - viewer->base) % (ZX_IMAGE_SPAN - 1) + 1;
+  ZxValue image_keys[] = {zx_utf8(r, "__ziranImage"), zx_utf8(r, "mime")};
+  ZxValue image_values[] = {zx_number(viewer->id), zx_utf8(r, PDF_IMAGE_MIME)};
+  ZxValue keys[] = {zx_utf8(r, "count"),
+                    zx_utf8(r, "width"),
+                    zx_utf8(r, "height"),
+                    zx_utf8(r, "text"),
+                    zx_utf8(r, "image"),
+                    zx_utf8(r, "annotations"),
+                    zx_utf8(r, "annotationsComplete")};
+  ZxValue values[] = {zx_number(page.count),
+                      zx_number(page.width),
+                      zx_number(page.height),
+                      zx_utf8(r, page.text),
+                      zx_object(r, image_keys, image_values, 2),
+                      annotation_values(r, &page),
+                      zx_boolean(page.annotations_complete)};
+  pdf_page_clear(&page);
+  ZxValue key = zx_utf8(r, "page"),
+          value = zx_object(r, keys, values, sizeof keys / sizeof *keys);
+  ZiranJsonHostResult result = ziran_json_host_write(r, zx_object(r, &key, &value, 1));
+  return result.error ? zx_utf8(r, "{}") : result.value;
+}
+
+static ZxValue viewer_call(ZxRuntime *r, Viewer *state, ZxValue request, ZxValue op) {
+  if (op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'r' &&
+      op.heap->text[1] == 'e' && op.heap->text[2] == 'a' && op.heap->text[3] == 'd') {
+    return read_page(r, state, request);
+  }
+  if (op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'i' &&
+      op.heap->text[1] == 'n' && op.heap->text[2] == 'f' && op.heap->text[3] == 'o') {
+    return read_fields(r, request);
+  }
+  return zx_void();
+}
+#endif

@@ -13,7 +13,7 @@ parser.add_argument('--baseline', type=Path)
 args = parser.parse_args()
 sources = [p for m in re.finditer(r'^ZX_(?:CORE|POSIX_HOST)\s*(?::=|\+=)\s*(.+)$', (root/'Makefile').read_text(), re.M) for p in m[1].split()]
 sources += ['src/zx/execute.c', 'modules/host/services.c', 'modules/json/host.c', 'modules/pdf/native.c', 'modules/pdf/reader.c', 'modules/pdf/rules.c', 'modules/pdf/art.c', 'modules/pdf/test-art.c']
-flags = shlex.split(subprocess.check_output(['pkg-config', '--cflags', '--libs', 'cairo-pdf', 'cairo-ft', 'freetype2', 'gdk-pixbuf-2.0', 'libavif'], text=True))
+flags = shlex.split(subprocess.check_output(['pkg-config', '--cflags', '--libs', 'cairo-pdf', 'cairo-ft', 'freetype2', 'gdk-pixbuf-2.0', 'libavif', 'zlib'], text=True))
 font = Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
 with tempfile.TemporaryDirectory(prefix='print-art-') as scratch:
     scratch = Path(scratch)

@@ -1,19 +1,15 @@
 # PDF
 
-Use `ziran/pdf/pdf` to lay out documents and preview a physical side without
-loading a printer service. The same page descriptions, supplied font and C99
-artwork and ruling geometry drive PNG preview and PDF export on Linux and
-Android. Linux paints with Cairo and Android with Canvas. Web document rendering
-is unavailable.
+Use `ziran/pdf/pdf` to read pages and inspect PDF objects on Linux, Android and
+web. The same module also exports books and previews sheets on Linux and Android.
 
-## Read an existing PDF on Linux
+## Read an existing PDF
 
 `readPage(source, page, edge)` takes a PDF `Resource` up to 64 MiB, a zero-based
 page number and an integer long edge from 1 to 4096 pixels. It returns the page
 count (`count`), rotated crop size in points (`width`, `height`), extracted
-`text` and a live PNG `image`. A successful read replaces the previous image.
-Invalid input, password-protected documents requiring a password, unsupported
-hosts and missing viewer libraries return `undefined`.
+`text` and a live `image` resource. A successful read replaces the previous
+image. Invalid requests and encrypted documents return `undefined`.
 
 ```ts
 import { readPage } from "ziran/pdf/pdf";
@@ -24,27 +20,36 @@ export function firstPage(source: Resource) {
 }
 ```
 
-The C99 client validates the request. The Linux provider uses the installed
-Poppler GLib ABI 8 (tested with Poppler 25.03, GPL-2.0-or-later) for PDF parsing,
-text extraction and painting onto Cairo. The existing book painter consumes
-page descriptions and cannot parse arbitrary PDFs. No Poppler source is bundled.
+The TypeScript entry re-exports the `ziran/pdf/client` C99 bindings. Each ZX
+provider builds the same `reader.c` with Cairo and zlib. It parses objects,
+extracts text and paints from memory. Providers supply resource bytes and
+publish the finished raster as PNG on native and Android or straight RGBA on
+web. Apps can use the returned resource directly. The reader requires neither
+Poppler nor qpdf. Android uses the Cairo build from `modules/paint/prepare-android.sh`
+and web uses `tools/web/cairo.sh`.
+
+The reader handles classic and stream cross-references, compressed objects,
+incremental updates, Flate streams, vector paths, basic Latin text, Type 3
+characters, forms and selected images and annotation appearances. Complex
+PDFs can have missing marks or inaccurate text. Embedded TrueType and CID
+fonts, ToUnicode maps, JPEG and JPX streams, complex patterns and damaged
+cross-reference recovery are outside the verified subset. Latin outlines come
+from Liberation Sans and Mono 2.1.5 under the SIL OFL (see `FONT-LICENSE.txt`).
+Regenerate them with fontTools and `python3 modules/pdf/generate_glyphs.py
+/usr/share/fonts/truetype/liberation` from the Ziran root.
+
 `annotations` lists page annotations in file order. Each item includes its PDF
 subtype, original rectangle in default user space, flags, contents, name, author,
 subject, creation and modification strings, opacity, border width and color.
 Strings default to empty and dates retain their PDF representation. Border width
 is negative when absent. Colors use `#rrggbb` with approximate CMYK conversion.
 
-Reading these fields requires the installed qpdf 12 C library (`libqpdf.so.30`,
-tested with 12.2.0, Apache-2.0). Poppler's GLib mapping omits some markup fields
-and changes some flags. qpdf reads the original annotation dictionaries from the
-same in-memory resource. No attachment or action is opened. `annotationsComplete`
-is false when the library is unavailable, reading fails or the page exceeds
-1,024 entries or 1 MiB of annotation strings. Image and text remain available.
-Android and web have no reader provider yet.
+No attachment or action is opened. `annotationsComplete` is false when reading
+fails or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
-### Inspect structured objects on Linux
+### Inspect structured objects
 
-`readObject(source, objectNumber, model, generation = 0)` uses qpdf to read one
+`readObject(source, objectNumber, model, generation = 0)` reads one
 container at a time. Start with `readObject(source, 0, "FileTrailer")`. Pass the
 `Root` field's `objectNumber` and `generation` to `readObject` with model
 `Catalog`, then follow `Pages` with `PageTreeNodeRoot`. An unknown model,
@@ -180,7 +185,7 @@ const pdf = exportBookPdf(pages, "A3 document", font, layout);
 
 Both rendering hosts, Linux and Android, use the same C99 physical geometry.
 Android PDF page sizes retain the provider's integer-point rounding (within
-half a point). Web continues to report document rendering unavailable.
+half a point). Book export and sheet preview are unavailable on web.
 The native regression checks actual PDF MediaBoxes, exact rotated bitmap
 pixels and PDF rendering invariance for all sizes, orientations and quarter turns.
 

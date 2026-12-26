@@ -1,8 +1,6 @@
 import type { Resource } from "ziran";
-import { service } from "ziran";
-import { pdf_export_book, pdf_read, pdf_read_object_fields } from "./client.c";
 
-const host = service("pdf");
+export { readObject, readPage, previewBookSide, exportBookPdf } from "./client.c";
 
 export interface BookLayer {
   picture: Resource;
@@ -145,25 +143,6 @@ export interface BookLayout {
   previewSize?: number;
 }
 
-/** The original three-argument call preserves the bound A4 edition. */
-export function exportBookPdf(
-  pages: BookPage[],
-  title: string,
-  font: Resource,
-  layout?: BookLayout
-): string | undefined {
-  return pdf_export_book(host, pages, title, font, layout, false) as string | undefined;
-}
-
-/** Rasterize only one physical side through the PDF painter, without creating a PDF. */
-export function previewBookSide(
-  pages: BookPage[],
-  font: Resource,
-  layout: BookLayout
-): Resource | undefined {
-  return pdf_export_book(host, pages, "", font, layout, true) as Resource | undefined;
-}
-
 export interface PdfAnnotation {
   subtype: string;
   /** Page coordinates in points, [x1, y1, x2, y2]. */
@@ -191,15 +170,6 @@ export interface PdfPage {
   image: Resource;
 }
 
-/** Read a zero-based page. The next successful read replaces the live image. */
-export function readPage(
-  source: Resource,
-  page: number,
-  edge: number
-): PdfPage | undefined {
-  return pdf_read(host, source, page, edge) as PdfPage | undefined;
-}
-
 export interface PdfObjectField {
   key: string;
   declaration: string;
@@ -208,15 +178,4 @@ export interface PdfObjectField {
   value: string;
   objectNumber: number;
   generation: number;
-}
-
-/** Inspect an indirect object using an Arlington model. Object zero is the trailer. */
-export function readObject(
-  source: Resource,
-  objectNumber: number,
-  model: string,
-  generation = 0
-): PdfObjectField[] | undefined {
-  return pdf_read_object_fields(host, source, objectNumber, model, generation) as
-    PdfObjectField[] | undefined;
 }

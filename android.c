@@ -4,12 +4,14 @@
 #include "../json/host.h"
 #include "rules.h"
 #include "art.h"
+#include "viewer.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
   ZxRuntime *runtime;
+  Viewer viewer;
   ZxJavaService *java;
   jmethodID font, preview, measure, image, clear_images;
   unsigned char *bytes;
@@ -249,6 +251,10 @@ static ZxValue call(ZxRuntime *r, void *opaque, ZxValue input) {
   }
   ZxValue request = ziran_json_host_read(r, input).value;
   ZxValue op = field(r, request, "op");
+  ZxValue viewed = viewer_call(r, &p->viewer, request, op);
+  if (viewed.type != ZX_VOID) {
+    return viewed;
+  }
   int book = op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'b' &&
              op.heap->text[1] == 'o' && op.heap->text[2] == 'o' &&
              op.heap->text[3] == 'k';
@@ -334,6 +340,7 @@ static ZxValue call(ZxRuntime *r, void *opaque, ZxValue input) {
 static void dispose(void *opaque) {
   Pdf *p = opaque;
   zx_image_provider_close(p->runtime, p);
+  viewer_clear(&p->viewer);
   zx_java_dispose(p->java);
   free(p->bytes);
   free(p);
@@ -345,6 +352,7 @@ void zx_pdf_prepare(ZxRuntime *r, void *platform) {
     zx_error("cannot allocate pdf service");
   }
   p->runtime = r;
+  p->viewer.runtime = r;
   p->java = zx_java_window_service(platform, "com/ziran/modules/Pdf");
   JNIEnv *env = ((ZxAndroidContext *)platform)->env;
   jclass type = (*env)->GetObjectClass(env, p->java->object);

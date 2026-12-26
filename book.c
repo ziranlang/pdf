@@ -458,7 +458,6 @@ static ZxValue snapshot(ZxRuntime *r, cairo_surface_t *surface) {
   ZxValue values[] = {zx_number(id), zx_utf8(r, "image/png")};
   return zx_object(r, keys, values, 2);
 }
-#endif
 
 /* Replies are raw JSON data. A value with no RFC 8259 form is a defect in
  * this provider: fail with its name instead of dropping it. */
@@ -469,6 +468,8 @@ static ZxValue pdf_wire(ZxRuntime *r, ZxValue data) {
   }
   return written.value;
 }
+
+#endif
 
 ZxValue zx_pdf_book(ZxRuntime *r, ZxValue request) {
 #ifdef __EMSCRIPTEN__

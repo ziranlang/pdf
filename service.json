@@ -13,25 +13,38 @@
       "cairo-ft",
       "freetype2",
       "gdk-pixbuf-2.0",
-      "libavif"
+      "libavif",
+      "zlib"
     ]
   },
   "android": {
     "sources": [
       "android.c",
       "rules.c",
-      "art.c"
+      "art.c",
+      "reader.c"
     ],
     "java": [
       "java/Pdf.java"
+    ],
+    "packages": [
+      "cairo",
+      "cairo-png"
+    ],
+    "libraries": [
+      "z"
     ]
   },
   "web": {
     "sources": [
       "native.c",
-      "book.c"
+      "book.c",
+      "reader.c"
     ],
     "register": "zx_pdf_prepare",
-    "adapter": "web.js"
+    "adapter": "web.js",
+    "packages": [
+      "cairo"
+    ]
   }
 }

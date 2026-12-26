@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Read typed PDF objects, annotations, text, dimensions and page images on Linux.
+- Read typed PDF objects, annotations, text, dimensions and page images on Linux, Android and web.
 - Ruled sections can hold filled and rounded panels, pictures, filled paths and
   free text at any size and alignment, with up to 256 sections on a page.
 - `BookLayout.previewSize` draws a preview at the size a thumbnail needs.

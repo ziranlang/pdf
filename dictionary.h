@@ -1,90 +1,771 @@
 #ifndef ZIRAN_PDF_DICTIONARY_H
 #define ZIRAN_PDF_DICTIONARY_H
-#include <dlfcn.h>
-#include <glib.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
 
-/* qpdf 12 C ABI, shared by annotation extraction and structured object reads. */
-typedef struct _qpdf_data *PdfData;
-typedef unsigned PdfObject;
+/* ISO 32000 objects. All token storage belongs to a single bounded document.
+ * References are resolved lazily, never by scanning binary stream contents. */
+typedef struct Node Node;
+typedef struct Block Block;
 
 typedef struct {
-  PdfData (*init)(void);
-  void (*cleanup)(PdfData *);
-  void (*silence)(PdfData);
-  void (*warnings)(PdfData, int);
-  int (*read)(PdfData, const char *, const char *, unsigned long long, const char *);
-  int (*error)(PdfData);
-  PdfObject (*page)(PdfData, size_t);
-  PdfObject (*key)(PdfData, PdfObject, const char *);
-  PdfObject (*item)(PdfData, PdfObject, int);
-  int (*array)(PdfData, PdfObject);
-  int (*dict)(PdfData, PdfObject);
-  int (*count)(PdfData, PdfObject);
-  int (*number)(PdfData, PdfObject, double *);
-  int (*uint_value)(PdfData, PdfObject, unsigned *);
-  int (*name)(PdfData, PdfObject, const char **, size_t *);
-  int (*text)(PdfData, PdfObject, const char **, size_t *);
-  PdfObject (*object)(PdfData, int, int);
-  PdfObject (*trailer)(PdfData);
-  PdfObject (*stream_dict)(PdfData, PdfObject);
-  void (*keys)(PdfData, PdfObject);
-  int (*more)(PdfData);
-  const char *(*next)(PdfData);
-  int (*has)(PdfData, PdfObject, const char *);
-  int (*id)(PdfData, PdfObject);
-  int (*generation)(PdfData, PdfObject);
-  int (*boolean)(PdfData, PdfObject, int *);
-  int (*integer)(PdfData, PdfObject, long long *);
-  int (*raw)(PdfData, PdfObject, const char **, size_t *);
-  int (*stream)(PdfData, PdfObject);
-  int (*null_value)(PdfData, PdfObject);
-} PdfDictionary;
+  const unsigned char *p, *end;
+} Cursor;
 
-static const PdfDictionary *dictionary_api(void) {
-  static gsize ready;
-  static PdfDictionary api;
-  if (g_once_init_enter(&ready)) {
-    void *lib = dlopen("libqpdf.so.30", RTLD_NOW | RTLD_LOCAL);
-    if (lib) {
-      api.object = dlsym(lib, "qpdf_get_object_by_id");
-      api.trailer = dlsym(lib, "qpdf_get_trailer");
-      api.stream_dict = dlsym(lib, "qpdf_oh_get_dict");
-      api.keys = dlsym(lib, "qpdf_oh_begin_dict_key_iter");
-      api.more = dlsym(lib, "qpdf_oh_dict_more_keys");
-      api.next = dlsym(lib, "qpdf_oh_dict_next_key");
-      api.has = dlsym(lib, "qpdf_oh_has_key");
-      api.id = dlsym(lib, "qpdf_oh_get_object_id");
-      api.generation = dlsym(lib, "qpdf_oh_get_generation");
-      api.boolean = dlsym(lib, "qpdf_oh_get_value_as_bool");
-      api.integer = dlsym(lib, "qpdf_oh_get_value_as_longlong");
-      api.raw = dlsym(lib, "qpdf_oh_get_value_as_string");
-      api.stream = dlsym(lib, "qpdf_oh_is_stream");
-      api.null_value = dlsym(lib, "qpdf_oh_is_null");
-      api.init = dlsym(lib, "qpdf_init");
-      api.cleanup = dlsym(lib, "qpdf_cleanup");
-      api.silence = dlsym(lib, "qpdf_silence_errors");
-      api.warnings = dlsym(lib, "qpdf_set_suppress_warnings");
-      api.read = dlsym(lib, "qpdf_read_memory");
-      api.error = dlsym(lib, "qpdf_has_error");
-      api.page = dlsym(lib, "qpdf_get_page_n");
-      api.key = dlsym(lib, "qpdf_oh_get_key");
-      api.item = dlsym(lib, "qpdf_oh_get_array_item");
-      api.array = dlsym(lib, "qpdf_oh_is_array");
-      api.dict = dlsym(lib, "qpdf_oh_is_dictionary");
-      api.count = dlsym(lib, "qpdf_oh_get_array_n_items");
-      api.number = dlsym(lib, "qpdf_oh_get_value_as_number");
-      api.uint_value = dlsym(lib, "qpdf_oh_get_value_as_uint");
-      api.name = dlsym(lib, "qpdf_oh_get_value_as_name");
-      api.text = dlsym(lib, "qpdf_oh_get_value_as_utf8");
-    }
-    g_once_init_leave(&ready, 1);
+enum Kind {
+  Null,
+  Boolean,
+  Integer,
+  Real,
+  Name,
+  String,
+  Dict,
+  Array,
+  Stream,
+  Reference,
+  Operator
+};
+
+struct Node {
+  enum Kind kind;
+  int id, gen, count;
+  double number;
+  char *key, *str;
+  size_t len;
+  Node *first, *next;
+  Cursor bytes, decoded;
+};
+
+struct Block {
+  Block *prev;
+  size_t used, capacity;
+  double data[];
+};
+
+typedef struct {
+  int offset, gen, container, busy;
+  Node *node;
+} Entry;
+
+typedef struct {
+  Block *blocks;
+  size_t allocated, work;
+  Cursor file;
+  Entry *xref;
+  int size, depth, error;
+  Node *trailer;
+} Document;
+
+static void release_doc(Document *d) {
+  while (d->blocks) {
+    Block *b = d->blocks;
+    d->blocks = b->prev;
+    free(b);
   }
-  return api.init && api.cleanup && api.silence && api.warnings && api.read &&
-                 api.error && api.page && api.key && api.item && api.array &&
-                 api.dict && api.count && api.number && api.uint_value && api.name &&
-                 api.text
-             ? &api
-             : NULL;
+  free(d->xref);
 }
 
+static void *reserve(Document *d, size_t n) {
+  if (n > 67108864 || d->error) {
+    d->error = 1;
+    return NULL;
+  }
+  n = (n + 7) & ~(size_t)7;
+  Block *b = d->blocks;
+  if (!b || n > b->capacity - b->used) {
+    size_t cap = n > 16384 ? n : 16384;
+    if (d->allocated + cap > 134217728 || !(b = calloc(1, sizeof *b + cap))) {
+      d->error = 1;
+      return NULL;
+    }
+    b->prev = d->blocks;
+    b->capacity = cap;
+    d->blocks = b;
+    d->allocated += cap;
+  }
+  void *p = (char *)b->data + b->used;
+  b->used += n;
+  return p;
+}
+
+static int space(int c) {
+  return c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32;
+}
+
+static int delim(int c) {
+  return space(c) || strchr("()<>[]{}/%", c) != NULL;
+}
+
+static int hexval(int c) {
+  return c >= '0' && c <= '9'                 ? c - '0'
+         : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10
+                                              : -1;
+}
+
+static void skip(Cursor *c) {
+  while (c->p < c->end) {
+    if (space(*c->p)) {
+      c->p++;
+    } else if (*c->p == '%') {
+      while (c->p < c->end && *c->p != '\r' && *c->p != '\n') {
+        c->p++;
+      }
+    } else {
+      break;
+    }
+  }
+}
+
+static int accept(Cursor *c, const char *token) {
+  skip(c);
+  size_t n = strlen(token);
+  if ((size_t)(c->end - c->p) < n || memcmp(c->p, token, n) ||
+      (c->p + n < c->end && !delim(c->p[n]))) {
+    return 0;
+  }
+  c->p += n;
+  return 1;
+}
+
+static int natural(Cursor *c) {
+  skip(c);
+  int v = 0;
+  const unsigned char *p = c->p;
+  while (p < c->end && *p >= '0' && *p <= '9') {
+    if (v > (2147483647 - (*p - '0')) / 10) {
+      return -1;
+    }
+    v = v * 10 + *p++ - '0';
+  }
+  if (p == c->p || (p < c->end && !delim(*p))) {
+    return -1;
+  }
+  c->p = p;
+  return v;
+}
+
+static Node *parse(Document *, Cursor *, int, int);
+
+static Node *literal(Document *d, Cursor *c, Node *v, int hex) {
+  const unsigned char *start = ++c->p, *p = start;
+  int depth = 1;
+  while (p < c->end && depth) {
+    int ch = *p++;
+    if (hex) {
+      if (ch == '>') {
+        depth = 0;
+      }
+    } else if (ch == '\\' && p < c->end) {
+      p++;
+    } else if (ch == '(') {
+      depth++;
+    } else if (ch == ')') {
+      depth--;
+    }
+  }
+  if (depth || p - start > 8388608) {
+    return NULL;
+  }
+  c->p = p;
+  v->kind = String;
+  v->str = reserve(d, p - start);
+  if (!v->str) {
+    return NULL;
+  }
+  int hi = -1;
+  while (start < p - 1) {
+    int ch = *start++;
+    if (hex) {
+      if (space(ch)) {
+        continue;
+      }
+      int h = hexval(ch);
+      if (h < 0) {
+        return NULL;
+      }
+      if (hi < 0) {
+        hi = h;
+        continue;
+      }
+      ch = hi * 16 + h;
+      hi = -1;
+    } else if (ch == '\\') {
+      ch = *start++;
+      if (ch == '\n' || ch == '\r') {
+        if (ch == '\r' && start < p - 1 && *start == '\n') {
+          start++;
+        }
+        continue;
+      }
+      if (ch >= '0' && ch <= '7') {
+        ch -= '0';
+        for (int i = 0; i < 2 && start < p - 1 && *start >= '0' && *start <= '7'; i++) {
+          ch = ch * 8 + *start++ - '0';
+        }
+      } else {
+        const char *esc = "nrtbf";
+        const char *e = ch ? strchr(esc, ch) : NULL;
+        if (e) {
+          ch = "\n\r\t\b\f"[e - esc];
+        }
+      }
+    } else if (ch == '\r') {
+      if (start < p - 1 && *start == '\n') {
+        start++;
+      }
+      ch = '\n';
+    }
+    v->str[v->len++] = (char)ch;
+  }
+  if (hi >= 0) {
+    v->str[v->len++] = (char)(hi * 16);
+  }
+  return v;
+}
+
+static Node *parse(Document *d, Cursor *c, int depth, int content) {
+  skip(c);
+  if (c->p == c->end || depth > 48 || ++d->work > 2000000) {
+    return NULL;
+  }
+  Node *v = reserve(d, sizeof *v);
+  if (!v) {
+    return NULL;
+  }
+  int ch = *c->p;
+  if (ch == '[' || (ch == '<' && c->end - c->p >= 2 && c->p[1] == '<')) {
+    v->kind = ch == '[' ? Array : Dict;
+    c->p += ch == '[' ? 1 : 2;
+    Node **tail = &v->first;
+    for (;;) {
+      skip(c);
+      if (c->p >= c->end) {
+        return NULL;
+      }
+      if (v->kind == Array && *c->p == ']') {
+        c->p++;
+        break;
+      }
+      if (v->kind == Dict && c->end - c->p >= 2 && !memcmp(c->p, ">>", 2)) {
+        c->p += 2;
+        break;
+      }
+      Node *k = NULL;
+      if (v->kind == Dict) {
+        if (*c->p != '/' || !(k = parse(d, c, depth + 1, content))) {
+          return NULL;
+        }
+      }
+      Node *item = parse(d, c, depth + 1, content);
+      if (!item) {
+        return NULL;
+      }
+      item->key = k ? k->str : NULL;
+      *tail = item;
+      tail = &item->next;
+      v->count++;
+    }
+    return v;
+  }
+  if (ch == '(' || ch == '<') {
+    return literal(d, c, v, ch == '<');
+  }
+  if (ch == '/') {
+    c->p++;
+  }
+  const unsigned char *p = c->p;
+  while (c->p < c->end && !delim(*c->p)) {
+    c->p++;
+  }
+  size_t n = c->p - p;
+  if (n > 65536 || (!n && ch != '/')) {
+    return NULL;
+  }
+  if (ch == '/') {
+    v->kind = Name;
+    v->str = reserve(d, n + 1);
+    if (!v->str) {
+      return NULL;
+    }
+    while (p < c->p) {
+      int b = *p++;
+      if (b == '#' && c->p - p >= 2 && hexval(p[0]) >= 0 && hexval(p[1]) >= 0) {
+        b = 16 * hexval(p[0]) + hexval(p[1]);
+        p += 2;
+      }
+      if (!b) {
+        return NULL;
+      }
+      v->str[v->len++] = (char)b;
+    }
+    return v;
+  }
+  if (n == 4 && !memcmp(p, "null", 4)) {
+    return v;
+  }
+  if ((n == 4 && !memcmp(p, "true", 4)) || (n == 5 && !memcmp(p, "false", 5))) {
+    v->kind = Boolean;
+    v->number = n == 4;
+    return v;
+  }
+  if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.') {
+    v->kind = Integer;
+    double m = 1;
+    int digits = 0;
+    if (ch == '-' || ch == '+') {
+      p++;
+    }
+    while (p < c->p) {
+      int b = *p++;
+      if (b == '.' && v->kind == Integer) {
+        v->kind = Real;
+        continue;
+      }
+      if (b < '0' || b > '9') {
+        return NULL;
+      }
+      digits++;
+      if (v->kind == Integer) {
+        v->number = 10 * v->number + (b - '0');
+      } else {
+        m *= .1;
+        v->number += m * (b - '0');
+      }
+    }
+    if (!digits || v->number > 9007199254740991.) {
+      return NULL;
+    }
+    if (ch == '-') {
+      v->number = -v->number;
+    }
+    if (!content && v->kind == Integer && v->number > 0 && v->number <= 2147483647) {
+      Cursor look = *c;
+      int gen = natural(&look);
+      if (gen >= 0 && gen <= 65535 && accept(&look, "R")) {
+        v->kind = Reference;
+        v->id = (int)v->number;
+        v->gen = gen;
+        *c = look;
+      }
+    }
+    return v;
+  }
+  if (!content) {
+    return NULL;
+  }
+  v->kind = Operator;
+  v->str = reserve(d, n + 1);
+  if (!v->str) {
+    return NULL;
+  }
+  memcpy(v->str, p, n);
+  return v;
+}
+
+static Node *lookup(Document *, int, int);
+
+static Node *resolve(Document *d, Node *n) {
+  return n && n->kind == Reference ? lookup(d, n->id, n->gen) : n;
+}
+
+static Node *raw_field(Document *d, Node *obj, const char *key) {
+  if (!obj || (obj->kind != Dict && obj->kind != Stream) || !key) {
+    return NULL;
+  }
+  for (Node *v = obj->first; v; v = v->next) {
+    if (++d->work > 5000000) {
+      d->error = 1;
+      return NULL;
+    }
+    if (!strcmp(v->key, key)) {
+      return v;
+    }
+  }
+  return NULL;
+}
+
+static Node *get(Document *d, Node *obj, const char *key) {
+  return resolve(d, raw_field(d, obj, key));
+}
+
+static Node *at(Document *d, Node *a, int index) {
+  if (!a || a->kind != Array || index < 0 || index >= a->count) {
+    return NULL;
+  }
+  Node *p = a->first;
+  while (index--) {
+    p = p->next;
+  }
+  return resolve(d, p);
+}
+
+static int numeric(Node *v) {
+  return v && (v->kind == Integer || v->kind == Real);
+}
+
+static double num(Node *v, double def) {
+  return numeric(v) ? v->number : def;
+}
+
+static int whole(Node *v, int def) {
+  return v && v->kind == Integer && v->number >= -2147483647 && v->number <= 2147483647
+             ? (int)v->number
+             : def;
+}
+
+static int named(Node *v, const char *s) {
+  return v && v->kind == Name && !strcmp(v->str, s);
+}
+
+static int numbers(Document *d, Node *a, double *out, int count) {
+  if (!a || a->kind != Array || a->count < count) {
+    return 0;
+  }
+  Node *v = a->first;
+  for (int i = 0; i < count; i++, v = v->next) {
+    Node *p = resolve(d, v);
+    if (!numeric(p)) {
+      return 0;
+    }
+    out[i] = p->number;
+  }
+  return 1;
+}
+
+/* Remove per-row PNG predictors used by Flate image and cross-reference
+ * streams. Compact in place only after checking the complete row geometry. */
+static int unfilter(Document *d, Node *stream, unsigned char *bytes, size_t *length) {
+  Node *params = get(d, stream, "DecodeParms");
+  if (params && params->kind == Array) {
+    params = at(d, params, 0);
+  }
+  int predictor = whole(get(d, params, "Predictor"), 1);
+  if (predictor == 1) {
+    return 1;
+  }
+  int columns = whole(get(d, params, "Columns"), 1),
+      colors = whole(get(d, params, "Colors"), 1),
+      bits = whole(get(d, params, "BitsPerComponent"), 8);
+  if (columns <= 0 || columns > 1048576 || colors <= 0 || colors > 32 || bits <= 0 ||
+      bits > 16) {
+    return 0;
+  }
+  size_t stride = ((size_t)columns * colors * bits + 7) / 8,
+         bpp = (colors * bits + 7) / 8;
+  if (predictor == 2 && bits == 8 && *length % stride == 0) {
+    for (size_t i = 0; i < *length; i++) {
+      if (i % stride >= bpp) {
+        bytes[i] += bytes[i - bpp];
+      }
+    }
+    return 1;
+  }
+  if (predictor < 10 || predictor > 15 || *length % (stride + 1)) {
+    return 0;
+  }
+  size_t out = 0;
+  for (size_t pos = 0; pos < *length;) {
+    int filter = bytes[pos++];
+    if (filter > 4) {
+      return 0;
+    }
+    for (size_t col = 0; col < stride; col++) {
+      int left = col >= bpp ? bytes[out - bpp] : 0,
+          up = out >= stride ? bytes[out - stride] : 0,
+          corner = col >= bpp && out >= stride ? bytes[out - stride - bpp] : 0;
+      int delta = 0;
+      if (filter == 1) {
+        delta = left;
+      } else if (filter == 2) {
+        delta = up;
+      } else if (filter == 3) {
+        delta = (left + up) / 2;
+      } else if (filter == 4) {
+        int a = abs(up - corner), b = abs(left - corner),
+            c = abs(left + up - 2 * corner);
+        delta = a <= b && a <= c ? left : b <= c ? up : corner;
+      }
+      bytes[out++] = (unsigned char)(bytes[pos++] + delta);
+    }
+  }
+  *length = out;
+  return 1;
+}
+
+static Cursor payload(Document *d, Node *s) {
+  if (!s || s->kind != Stream) {
+    return (Cursor){0};
+  }
+  if (s->decoded.p) {
+    return s->decoded;
+  }
+  Node *filter = get(d, s, "Filter");
+  if (!filter) {
+    return s->bytes;
+  }
+  if (filter->kind == Array && filter->count == 1) {
+    filter = at(d, filter, 0);
+  }
+  if (!named(filter, "FlateDecode") && !named(filter, "Fl")) {
+    return (Cursor){0};
+  }
+  z_stream z = {0};
+  z.next_in = (Bytef *)s->bytes.p;
+  z.avail_in = s->bytes.end - s->bytes.p;
+  if (inflateInit(&z) != Z_OK) {
+    return (Cursor){0};
+  }
+  size_t cap = 16384;
+  unsigned char *data = NULL;
+  int result = Z_OK;
+  while (result == Z_OK && cap <= 33554432) {
+    unsigned char *buf = realloc(data, cap);
+    if (!buf) {
+      break;
+    }
+    data = buf;
+    z.next_out = data + z.total_out;
+    z.avail_out = cap - z.total_out;
+    result = inflate(&z, Z_NO_FLUSH);
+    cap *= 2;
+  }
+  inflateEnd(&z);
+  size_t length = z.total_out;
+  if (result == Z_STREAM_END && unfilter(d, s, data, &length)) {
+    unsigned char *dst = reserve(d, length + 1);
+    if (dst) {
+      memcpy(dst, data, length);
+      s->decoded = (Cursor){dst, dst + length};
+    }
+  }
+  free(data);
+  return s->decoded;
+}
+
+static Node *indirect(Document *d, Cursor c, int id, int gen) {
+  if (natural(&c) != id || natural(&c) != gen || !accept(&c, "obj")) {
+    return NULL;
+  }
+  Node *v = parse(d, &c, 0, 0);
+  if (!v || v->kind == Reference) {
+    return NULL;
+  }
+  v->id = id;
+  v->gen = gen;
+  if (v->kind == Dict && accept(&c, "stream")) {
+    if (c.p < c.end && *c.p == '\r') {
+      c.p++;
+    }
+    if (c.p < c.end && *c.p == '\n') {
+      c.p++;
+    }
+    int len = whole(get(d, v, "Length"), -1);
+    if (len < 0 || len > c.end - c.p) {
+      return NULL;
+    }
+    v->kind = Stream;
+    v->bytes = (Cursor){c.p, c.p + len};
+    c.p += len;
+    if (!accept(&c, "endstream")) {
+      return NULL;
+    }
+  }
+  return accept(&c, "endobj") ? v : NULL;
+}
+
+static Node *lookup(Document *d, int id, int gen) {
+  if (id <= 0 || id >= d->size || d->depth >= 32) {
+    return NULL;
+  }
+  Entry *e = d->xref + id;
+  if (e->gen != gen || e->busy || e->offset < 0) {
+    return NULL;
+  }
+  if (e->node) {
+    return e->node;
+  }
+  e->busy = 1;
+  d->depth++;
+  if (e->container) {
+    Node *s = lookup(d, e->container, 0);
+    Cursor c = payload(d, s);
+    int first = whole(get(d, s, "First"), -1), count = whole(get(d, s, "N"), 0);
+    if (c.p && first >= 0 && first <= c.end - c.p && e->offset < count &&
+        count <= 65536) {
+      const unsigned char *base = c.p + first;
+      int obj = -1, off = -1;
+      for (int i = 0; i <= e->offset; i++) {
+        obj = natural(&c);
+        off = natural(&c);
+        if (obj < 0 || off < 0) {
+          break;
+        }
+      }
+      if (obj == id && off >= 0 && off < c.end - base) {
+        c.p = base + off;
+        e->node = parse(d, &c, 0, 0);
+        if (e->node) {
+          e->node->id = id;
+        }
+      }
+    }
+  } else if (e->offset > 0 && e->offset < d->file.end - d->file.p) {
+    e->node = indirect(d, (Cursor){d->file.p + e->offset, d->file.end}, id, gen);
+  }
+  d->depth--;
+  e->busy = 0;
+  return e->node;
+}
+
+static int grow_index(Document *d, int size) {
+  if (size <= d->size) {
+    return 1;
+  }
+  if (size > 1000000) {
+    return 0;
+  }
+  Entry *x = realloc(d->xref, (size_t)size * sizeof *x);
+  if (!x) {
+    return 0;
+  }
+  memset(x + d->size, 0, (size - d->size) * sizeof *x);
+  d->xref = x;
+  d->size = size;
+  return 1;
+}
+
+static Node *index_stream(Document *d, Cursor c) {
+  Cursor header = c;
+  int id = natural(&header), gen = natural(&header);
+  if (id <= 0 || gen < 0) {
+    return NULL;
+  }
+  Node *s = indirect(d, c, id, gen);
+  if (!s || !named(get(d, s, "Type"), "XRef")) {
+    return NULL;
+  }
+  int size = whole(get(d, s, "Size"), 0);
+  if (size <= 0 || !grow_index(d, size)) {
+    return NULL;
+  }
+  Node *index = get(d, s, "Index"), *widths = get(d, s, "W");
+  int w[3];
+  for (int i = 0; i < 3; i++) {
+    w[i] = whole(at(d, widths, i), -1);
+    if (w[i] < 0 || w[i] > 8) {
+      return NULL;
+    }
+  }
+  c = payload(d, s);
+  if (!c.p || w[0] + w[1] + w[2] == 0) {
+    return NULL;
+  }
+  if (index && (index->kind != Array || index->count > 2048 || index->count % 2)) {
+    return NULL;
+  }
+  for (int k = 0; k < (index ? index->count : 2); k += 2) {
+    int start = index ? whole(at(d, index, k), -1) : 0,
+        n = index ? whole(at(d, index, k + 1), -1) : size;
+    if (start < 0 || n < 0 || start > size - n) {
+      return NULL;
+    }
+    for (int i = start; i < start + n; i++) {
+      int values[3] = {1, 0, 0};
+      for (int j = 0; j < 3; j++) {
+        if (w[j]) {
+          values[j] = 0;
+        }
+        for (int b = 0; b < w[j]; b++) {
+          if (c.p == c.end || values[j] > 0x7fffff) {
+            return NULL;
+          }
+          values[j] = 256 * values[j] + *c.p++;
+        }
+      }
+      Entry *e = &d->xref[i];
+      if (e->offset || e->container) {
+        continue;
+      }
+      if (values[0] == 1) {
+        e->offset = values[1];
+        e->gen = values[2];
+      } else if (values[0] == 2) {
+        e->container = values[1];
+        e->offset = values[2];
+      } else {
+        e->offset = -1;
+      }
+    }
+  }
+  return s;
+}
+
+static int open_doc(Document *d, const unsigned char *bytes, size_t length) {
+  if (!bytes || length < 16 || length > 67108864 || memcmp(bytes, "%PDF-", 5)) {
+    return 0;
+  }
+  d->file = (Cursor){bytes, bytes + length};
+  size_t i = length - 9;
+  while (i > 0 && memcmp(bytes + i, "startxref", 9)) {
+    i--;
+  }
+  if (!i) {
+    return 0;
+  }
+  Cursor c = {bytes + i + 9, bytes + length};
+  int offset = natural(&c);
+  for (int pass = 0; pass < 64; pass++) {
+    if (offset <= 0 || (size_t)offset >= length) {
+      return 0;
+    }
+    c.p = bytes + offset;
+    Node *trailer;
+    if (accept(&c, "xref")) {
+      while (!accept(&c, "trailer")) {
+        int start = natural(&c), n = natural(&c);
+        if (start < 0 || n <= 0 || start > 1000000 - n || !grow_index(d, start + n)) {
+          return 0;
+        }
+        for (int j = start; j < start + n; j++) {
+          int pos = natural(&c), gen = natural(&c);
+          if (pos < 0 || gen < 0) {
+            return 0;
+          }
+          int used = accept(&c, "n");
+          if (!used && !accept(&c, "f")) {
+            return 0;
+          }
+          Entry *e = d->xref + j;
+          if (!e->offset && !e->container) {
+            e->offset = used ? pos : -1;
+            e->gen = gen;
+          }
+        }
+      }
+      trailer = parse(d, &c, 0, 0);
+    } else {
+      trailer = index_stream(d, c);
+    }
+    if (!trailer || (trailer->kind != Dict && trailer->kind != Stream) ||
+        raw_field(d, trailer, "Encrypt")) {
+      return 0;
+    }
+    if (!d->trailer) {
+      d->trailer = trailer;
+    }
+    int prev = whole(get(d, trailer, "Prev"), 0);
+    if (!prev) {
+      return !d->error;
+    }
+    if (prev >= offset) {
+      return 0;
+    }
+    offset = prev;
+  }
+  return 0;
+}
 #endif
