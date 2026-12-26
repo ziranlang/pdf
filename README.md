@@ -28,6 +28,18 @@ The C99 client validates the request. The Linux provider uses the installed
 Poppler GLib ABI 8 (tested with Poppler 25.03, GPL-2.0-or-later) for PDF parsing,
 text extraction and painting onto Cairo. The existing book painter consumes
 page descriptions and cannot parse arbitrary PDFs. No Poppler source is bundled.
+`annotations` lists page annotations in file order. Each item includes its PDF
+subtype, original rectangle in default user space, flags, contents, name, author,
+subject, creation and modification strings, opacity, border width and color.
+Strings default to empty and dates retain their PDF representation. Border width
+is negative when absent. Colors use `#rrggbb` with approximate CMYK conversion.
+
+Reading these fields requires the installed qpdf 12 C library (`libqpdf.so.30`,
+tested with 12.2.0, Apache-2.0). Poppler's GLib mapping omits some markup fields
+and changes some flags. qpdf reads the original annotation dictionaries from the
+same in-memory resource. No attachment or action is opened. `annotationsComplete`
+is false when the library is unavailable, reading fails or the page exceeds
+1,024 entries or 1 MiB of annotation strings. Image and text remain available.
 Android and web have no reader provider yet.
 
 ## Create and preview books

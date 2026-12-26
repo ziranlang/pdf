@@ -21,6 +21,7 @@
       "native.c",
       "reader.c",
       "reader.h",
+      "annotations.h",
       "book.c",
       "book.h",
       "layout.h",

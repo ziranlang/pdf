@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "annotations.h"
 #include <dlfcn.h>
 #include <glib-object.h>
 #include <math.h>
@@ -37,6 +38,17 @@ static const Reader *provider(void) {
 }
 
 void pdf_page_clear(PdfPage *page) {
+  for (size_t i = 0; i < page->annotation_count; ++i) {
+    PdfAnnotation *a = &page->annotations[i];
+    g_free(a->subtype);
+    g_free(a->name);
+    g_free(a->contents);
+    g_free(a->modified);
+    g_free(a->author);
+    g_free(a->subject);
+    g_free(a->created);
+  }
+  g_free(page->annotations);
   if (page->surface) {
     cairo_surface_destroy(page->surface);
   }
@@ -78,6 +90,7 @@ int pdf_read_page(const unsigned char *bytes, size_t length, int index, int edge
       ok = cairo_status(draw) == CAIRO_STATUS_SUCCESS &&
            cairo_surface_status(result.surface) == CAIRO_STATUS_SUCCESS;
       cairo_destroy(draw);
+      pdf_annotations(bytes, length, index, &result);
       result.text = api->text(page);
       if (!result.text) {
         result.text = g_strdup("");

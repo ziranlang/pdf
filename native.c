@@ -53,6 +53,34 @@ static int integer(ZxRuntime *r, ZxValue object, const char *key) {
              : -1;
 }
 
+static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
+  ZxValue notes = zx_array(r, NULL, 0);
+  ZxValue keys[] = {
+      zx_utf8(r, "subtype"), zx_utf8(r, "rect"),        zx_utf8(r, "flags"),
+      zx_utf8(r, "name"),    zx_utf8(r, "contents"),    zx_utf8(r, "modified"),
+      zx_utf8(r, "color"),   zx_utf8(r, "borderWidth"), zx_utf8(r, "author"),
+      zx_utf8(r, "subject"), zx_utf8(r, "created"),     zx_utf8(r, "opacity")};
+  for (size_t i = 0; i < page->annotation_count; ++i) {
+    const PdfAnnotation *a = &page->annotations[i];
+    ZxValue rect[] = {zx_number(a->rect[0]), zx_number(a->rect[1]),
+                      zx_number(a->rect[2]), zx_number(a->rect[3])};
+    ZxValue values[] = {zx_utf8(r, a->subtype ? a->subtype : ""),
+                        zx_array(r, rect, 4),
+                        zx_number(a->flags),
+                        zx_utf8(r, a->name ? a->name : ""),
+                        zx_utf8(r, a->contents ? a->contents : ""),
+                        zx_utf8(r, a->modified ? a->modified : ""),
+                        zx_utf8(r, a->color),
+                        zx_number(a->border),
+                        zx_utf8(r, a->author ? a->author : ""),
+                        zx_utf8(r, a->subject ? a->subject : ""),
+                        zx_utf8(r, a->created ? a->created : ""),
+                        zx_number(a->opacity)};
+    zx_set(r, notes, zx_number(i), zx_object(r, keys, values, G_N_ELEMENTS(keys)));
+  }
+  return notes;
+}
+
 static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
   int index = integer(r, zx_get(r, request, zx_utf8(r, "source")), "__ziranResource");
   if (index < 0 || (unsigned)index >= r->program.resource_count) {
@@ -81,13 +109,23 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
   viewer->id = viewer->base + (viewer->id - viewer->base) % (ZX_IMAGE_SPAN - 1) + 1;
   ZxValue image_keys[] = {zx_utf8(r, "__ziranImage"), zx_utf8(r, "mime")};
   ZxValue image_values[] = {zx_number(viewer->id), zx_utf8(r, "image/png")};
-  ZxValue keys[] = {zx_utf8(r, "count"), zx_utf8(r, "width"), zx_utf8(r, "height"),
-                    zx_utf8(r, "text"), zx_utf8(r, "image")};
-  ZxValue values[] = {zx_number(page.count), zx_number(page.width),
-                      zx_number(page.height), zx_utf8(r, page.text),
-                      zx_object(r, image_keys, image_values, 2)};
+  ZxValue keys[] = {zx_utf8(r, "count"),
+                    zx_utf8(r, "width"),
+                    zx_utf8(r, "height"),
+                    zx_utf8(r, "text"),
+                    zx_utf8(r, "image"),
+                    zx_utf8(r, "annotations"),
+                    zx_utf8(r, "annotationsComplete")};
+  ZxValue values[] = {zx_number(page.count),
+                      zx_number(page.width),
+                      zx_number(page.height),
+                      zx_utf8(r, page.text),
+                      zx_object(r, image_keys, image_values, 2),
+                      annotation_values(r, &page),
+                      zx_boolean(page.annotations_complete)};
   pdf_page_clear(&page);
-  ZxValue key = zx_utf8(r, "page"), value = zx_object(r, keys, values, 5);
+  ZxValue key = zx_utf8(r, "page"),
+          value = zx_object(r, keys, values, G_N_ELEMENTS(keys));
   ZiranJsonHostResult result = ziran_json_host_write(r, zx_object(r, &key, &value, 1));
   return result.error ? zx_utf8(r, "{}") : result.value;
 }

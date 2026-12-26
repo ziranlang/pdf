@@ -164,7 +164,26 @@ export function previewBookSide(
   return pdf_export_book(host, pages, "", font, layout, true) as Resource | undefined;
 }
 
+export interface PdfAnnotation {
+  subtype: string;
+  /** Page coordinates in points, [x1, y1, x2, y2]. */
+  rect: number[];
+  flags: number;
+  name: string;
+  contents: string;
+  modified: string;
+  color: string;
+  /** Negative when no border width is available. */
+  borderWidth: number;
+  author: string;
+  subject: string;
+  created: string;
+  opacity: number;
+}
+
 export interface PdfPage {
+  annotations: PdfAnnotation[];
+  annotationsComplete: boolean;
   count: number;
   width: number;
   height: number;
