@@ -1,6 +1,6 @@
 import type { Resource } from "ziran";
 import { service } from "ziran";
-import { pdf_export_book, pdf_read } from "./client.c";
+import { pdf_export_book, pdf_read, pdf_read_object_fields } from "./client.c";
 
 const host = service("pdf");
 
@@ -198,4 +198,25 @@ export function readPage(
   edge: number
 ): PdfPage | undefined {
   return pdf_read(host, source, page, edge) as PdfPage | undefined;
+}
+
+export interface PdfObjectField {
+  key: string;
+  declaration: string;
+  type: string;
+  status: string;
+  value: string;
+  objectNumber: number;
+  generation: number;
+}
+
+/** Inspect an indirect object using an Arlington model. Object zero is the trailer. */
+export function readObject(
+  source: Resource,
+  objectNumber: number,
+  model: string,
+  generation = 0
+): PdfObjectField[] | undefined {
+  return pdf_read_object_fields(host, source, objectNumber, model, generation) as
+    PdfObjectField[] | undefined;
 }

@@ -1,5 +1,6 @@
 #include "reader.h"
 #include "annotations.h"
+#include "objects.h"
 #include <dlfcn.h>
 #include <glib-object.h>
 #include <math.h>

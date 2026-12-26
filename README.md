@@ -42,6 +42,29 @@ is false when the library is unavailable, reading fails or the page exceeds
 1,024 entries or 1 MiB of annotation strings. Image and text remain available.
 Android and web have no reader provider yet.
 
+### Inspect structured objects on Linux
+
+`readObject(source, objectNumber, model, generation = 0)` uses qpdf to read one
+container at a time. Start with `readObject(source, 0, "FileTrailer")`. Pass the
+`Root` field's `objectNumber` and `generation` to `readObject` with model
+`Catalog`, then follow `Pages` with `PageTreeNodeRoot`. An unknown model,
+missing object, incompatible container or failed read returns `undefined`.
+
+Each result has a concrete `key`, matching `declaration` (including wildcards),
+primitive `type`, `status`, string `value` and reference coordinates (zero for
+direct values). Status is `ok`, `absent`, `missing`, `type`, `choice` or
+`reference`. Byte strings use lowercase hex. Rectangles and matrices use
+space-separated numbers. Other arrays and dictionaries report element counts,
+and streams report encoded length. Reads are limited to 64 MiB of input,
+4,096 fields, 64 KiB per input string and 1 MiB of keys and values.
+
+`python3 modules/pdf/generate_model.py archive.zip` rebuilds `object_model.inc`
+from the SHA-256 pinned PDF Association Arlington archive (Apache-2.0, see
+`ARLINGTON-LICENSE.txt`). The 613 models describe primitive types, unconditional
+presence and reference constraints, and simple name lists. The caller selects
+the model. Reading fields does not evaluate conditional or inherited rules,
+validate dates, interpret embedded content, or execute actions.
+
 ## Create and preview books
 
 ```ts

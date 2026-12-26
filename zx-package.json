@@ -22,6 +22,9 @@
       "reader.c",
       "reader.h",
       "annotations.h",
+      "dictionary.h",
+      "objects.h",
+      "object_model.inc",
       "book.c",
       "book.h",
       "layout.h",
@@ -35,6 +38,7 @@
     "link_service": true
   },
   "assets": [
-    "LICENSE"
+    "LICENSE",
+    "ARLINGTON-LICENSE.txt"
   ]
 }

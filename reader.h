@@ -27,4 +27,21 @@ typedef struct {
 int pdf_read_page(const unsigned char *bytes, size_t length, int index, int edge,
                   PdfPage *out);
 void pdf_page_clear(PdfPage *page);
+
+/* A declared key or array slot with a decoded value and original reference.
+ * A model describes one container, not the entire document. */
+typedef struct {
+  char *key, *value;
+  const char *declaration, *type, *status;
+  int object_number, generation;
+} PdfField;
+
+typedef struct {
+  PdfField *fields;
+  size_t count;
+} PdfFields;
+
+int pdf_read_object(const unsigned char *bytes, size_t length, int number,
+                    int generation, const char *model, PdfFields *out);
+void pdf_fields_clear(PdfFields *fields);
 #endif

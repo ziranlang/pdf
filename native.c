@@ -81,6 +81,50 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
   return notes;
 }
 
+static ZxValue read_fields(ZxRuntime *r, ZxValue request) {
+  int index = integer(r, zx_get(r, request, zx_utf8(r, "source")), "__ziranResource");
+  ZxValue model = zx_get(r, request, zx_utf8(r, "model"));
+  char name[128];
+  if (index < 0 || (unsigned)index >= r->program.resource_count ||
+      model.type != ZX_STRING || !model.heap->length ||
+      model.heap->length >= sizeof name) {
+    return zx_utf8(r, "{}");
+  }
+  for (size_t i = 0; i < model.heap->length; ++i) {
+    if (!model.heap->text[i] || model.heap->text[i] > 127) {
+      return zx_utf8(r, "{}");
+    }
+    name[i] = (char)model.heap->text[i];
+  }
+  name[model.heap->length] = 0;
+  const ZxResource *source = &r->program.resources[index];
+  PdfFields fields = {0};
+  if (!pdf_read_object(source->bytes, source->length, integer(r, request, "number"),
+                       integer(r, request, "generation"), name, &fields)) {
+    return zx_utf8(r, "{}");
+  }
+  ZxValue items = zx_array(r, NULL, 0);
+  ZxValue keys[] = {zx_utf8(r, "key"),       zx_utf8(r, "declaration"),
+                    zx_utf8(r, "type"),      zx_utf8(r, "status"),
+                    zx_utf8(r, "value"),     zx_utf8(r, "objectNumber"),
+                    zx_utf8(r, "generation")};
+  for (size_t i = 0; i < fields.count; ++i) {
+    const PdfField *f = &fields.fields[i];
+    ZxValue values[] = {zx_utf8(r, f->key),
+                        zx_utf8(r, f->declaration),
+                        zx_utf8(r, f->type),
+                        zx_utf8(r, f->status),
+                        zx_utf8(r, f->value ? f->value : ""),
+                        zx_number(f->object_number),
+                        zx_number(f->generation)};
+    zx_set(r, items, zx_number(i), zx_object(r, keys, values, G_N_ELEMENTS(keys)));
+  }
+  pdf_fields_clear(&fields);
+  ZxValue key = zx_utf8(r, "fields");
+  ZiranJsonHostResult result = ziran_json_host_write(r, zx_object(r, &key, &items, 1));
+  return result.error ? zx_utf8(r, "{}") : result.value;
+}
+
 static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
   int index = integer(r, zx_get(r, request, zx_utf8(r, "source")), "__ziranResource");
   if (index < 0 || (unsigned)index >= r->program.resource_count) {
@@ -140,6 +184,10 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue input) {
     if (op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'r' &&
         op.heap->text[1] == 'e' && op.heap->text[2] == 'a' && op.heap->text[3] == 'd') {
       return read_page(r, state, request);
+    }
+    if (op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'i' &&
+        op.heap->text[1] == 'n' && op.heap->text[2] == 'f' && op.heap->text[3] == 'o') {
+      return read_fields(r, request);
     }
 #endif
     if (op.type == ZX_STRING && op.heap->length == 4 && op.heap->text[0] == 'b' &&

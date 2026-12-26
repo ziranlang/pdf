@@ -49,3 +49,23 @@ zx_value pdf_read(zx_value transport, zx_value source, zx_value page, zx_value e
   }
   return zxv_get(parse_reply(reply), zxv_string("page"));
 }
+
+zx_value pdf_read_object_fields(zx_value transport, zx_value source, zx_value number,
+                                zx_value model, zx_value generation) {
+  if (!zxv_is_number(number) || !zxv_is_number(generation) || !zxv_is_string(model)) {
+    return zxv_undefined();
+  }
+  double id = zxv_as_number(number), gen = zxv_as_number(generation);
+  if (!(id >= 0 && id <= 2147483647 && gen >= 0 && gen <= 65535) || id != (int)id ||
+      gen != (int)gen || (!id && gen)) {
+    return zxv_undefined();
+  }
+  zx_value body = pdf_request("info");
+  zxv_set(body, zxv_string("source"), source);
+  zxv_set(body, zxv_string("number"), number);
+  zxv_set(body, zxv_string("generation"), generation);
+  zxv_set(body, zxv_string("model"), model);
+  zx_value reply = send_request(transport, body);
+  return zxv_is_string(reply) ? zxv_get(parse_reply(reply), zxv_string("fields"))
+                              : zxv_undefined();
+}

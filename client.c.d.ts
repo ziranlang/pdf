@@ -15,3 +15,11 @@ export function pdf_read(
   page: number,
   edge: number
 ): unknown;
+
+export function pdf_read_object_fields(
+  transport: Transport,
+  source: unknown,
+  number: number,
+  model: string,
+  generation: number
+): unknown;
