@@ -8,3 +8,10 @@ export function pdf_export_book(
   layout: unknown,
   preview: boolean
 ): unknown;
+
+export function pdf_read(
+  transport: Transport,
+  source: unknown,
+  page: number,
+  edge: number
+): unknown;

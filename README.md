@@ -4,7 +4,33 @@ Use `ziran/pdf/pdf` to lay out documents and preview a physical side without
 loading a printer service. The same page descriptions, supplied font and C99
 artwork and ruling geometry drive PNG preview and PDF export on Linux and
 Android. Linux paints with Cairo and Android with Canvas. Web document rendering
-is unavailable. This API takes page descriptions, not existing PDF files.
+is unavailable.
+
+## Read an existing PDF on Linux
+
+`readPage(source, page, edge)` takes a PDF `Resource` up to 64 MiB, a zero-based
+page number and an integer long edge from 1 to 4096 pixels. It returns the page
+count (`count`), rotated crop size in points (`width`, `height`), extracted
+`text` and a live PNG `image`. A successful read replaces the previous image.
+Invalid input, password-protected documents requiring a password, unsupported
+hosts and missing viewer libraries return `undefined`.
+
+```ts
+import { readPage } from "ziran/pdf/pdf";
+import type { Resource } from "ziran";
+
+export function firstPage(source: Resource) {
+  return readPage(source, 0, 1024);
+}
+```
+
+The C99 client validates the request. The Linux provider uses the installed
+Poppler GLib ABI 8 (tested with Poppler 25.03, GPL-2.0-or-later) for PDF parsing,
+text extraction and painting onto Cairo. The existing book painter consumes
+page descriptions and cannot parse arbitrary PDFs. No Poppler source is bundled.
+Android and web have no reader provider yet.
+
+## Create and preview books
 
 ```ts
 import type { Resource } from "ziran";

@@ -1,6 +1,6 @@
 import type { Resource } from "ziran";
 import { service } from "ziran";
-import { pdf_export_book } from "./client.c";
+import { pdf_export_book, pdf_read } from "./client.c";
 
 const host = service("pdf");
 
@@ -162,4 +162,21 @@ export function previewBookSide(
   layout: BookLayout
 ): Resource | undefined {
   return pdf_export_book(host, pages, "", font, layout, true) as Resource | undefined;
+}
+
+export interface PdfPage {
+  count: number;
+  width: number;
+  height: number;
+  text: string;
+  image: Resource;
+}
+
+/** Read a zero-based page. The next successful read replaces the live image. */
+export function readPage(
+  source: Resource,
+  page: number,
+  edge: number
+): PdfPage | undefined {
+  return pdf_read(host, source, page, edge) as PdfPage | undefined;
 }

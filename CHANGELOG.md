@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read text, dimensions and a page image from existing PDF resources on Linux.
 - Ruled sections can hold filled and rounded panels, pictures, filled paths and
   free text at any size and alignment, with up to 256 sections on a page.
 - `BookLayout.previewSize` draws a preview at the size a thumbnail needs.

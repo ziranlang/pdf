@@ -19,6 +19,8 @@
       "android.c",
       "java/Pdf.java",
       "native.c",
+      "reader.c",
+      "reader.h",
       "book.c",
       "book.h",
       "layout.h",

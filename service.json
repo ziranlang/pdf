@@ -3,6 +3,7 @@
   "native": {
     "sources": [
       "native.c",
+      "reader.c",
       "book.c",
       "rules.c",
       "art.c"

@@ -29,3 +29,23 @@ zx_value pdf_export_book(zx_value transport, zx_value pages, zx_value title,
   return zxv_get(parse_reply(reply),
                  zxv_string(zxv_equal(preview, zxv_boolean(1)) ? "image" : "path"));
 }
+
+zx_value pdf_read(zx_value transport, zx_value source, zx_value page, zx_value edge) {
+  if (!zxv_is_number(page) || !zxv_is_number(edge)) {
+    return zxv_undefined();
+  }
+  double index = zxv_as_number(page), size = zxv_as_number(edge);
+  if (!(index >= 0 && index <= 2147483647 && size >= 1 && size <= 4096) ||
+      index != (int)index || size != (int)size) {
+    return zxv_undefined();
+  }
+  zx_value body = pdf_request("read");
+  zxv_set(body, zxv_string("source"), source);
+  zxv_set(body, zxv_string("page"), page);
+  zxv_set(body, zxv_string("edge"), edge);
+  zx_value reply = send_request(transport, body);
+  if (!zxv_is_string(reply)) {
+    return zxv_undefined();
+  }
+  return zxv_get(parse_reply(reply), zxv_string("page"));
+}
