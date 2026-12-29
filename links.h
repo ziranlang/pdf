@@ -4,9 +4,29 @@
 #include "pdf_text.h"
 #include "objects.h"
 
+typedef struct {
+  Node *parent, *child;
+  int preceding;
+} PageOffset;
+
+typedef struct {
+  Document *d;
+  Node *catalog, *path[32];
+  PdfPage *page;
+  PageOffset *offsets;
+  int slots;
+  Node *scan_parent, *scan_item;
+  int scan_offset;
+  size_t capacity, remaining;
+  int current, annotation;
+  const char *highlight;
+} LinkReader;
+
 /* A destination identifies a page object, not its position in the xref.
  * Count preceding siblings on the path back to the catalog's page tree. */
-static int destination_page(Document *d, Node *catalog, Node *target) {
+static int destination_page(LinkReader *r, Node *target) {
+  Document *d = r->d;
+  Node *catalog = r->catalog;
   if (!target || target->kind != Dict || !named(get(d, target, "Type"), "Page")) {
     return -1;
   }
@@ -17,14 +37,57 @@ static int destination_page(Document *d, Node *catalog, Node *target) {
     if (!named(get(d, parent, "Type"), "Pages") || !kids || kids->kind != Array) {
       return -1;
     }
+    /* Only index wide trees on pages with multiple potential destinations.
+     * Slots hold the first occurrence in this parent. A collision or a
+     * different parent never supplies an offset for another child. */
+    if (!r->offsets && kids->count >= 16 &&
+        (r->page->annotation_count > 1 || r->page->link_count)) {
+      r->scan_parent = NULL;
+      r->slots = d->size < 8192 ? d->size : 8192;
+      r->offsets = reserve(d, r->slots * sizeof *r->offsets);
+      if (!r->offsets) {
+        return -1;
+      }
+    }
+    PageOffset *hit = r->offsets ? &r->offsets[target->id % r->slots] : NULL;
+    if (hit && hit->child == target && hit->parent == parent) {
+      if (hit->preceding >= count - index) {
+        return -1;
+      }
+      index += hit->preceding;
+      if (parent == root) {
+        return index;
+      }
+      target = parent;
+      continue;
+    }
+    int start = index;
     Node *item = kids->first;
+    /* An empty slot proves this target was never encountered. Resume at
+     * the last match so ascending destinations also scan each prefix once. */
+    if (hit && !hit->child && r->scan_parent == parent) {
+      if (r->scan_offset >= count - index) {
+        return -1;
+      }
+      item = r->scan_item;
+      index += r->scan_offset;
+    }
     for (; item; item = item->next) {
       if (++d->work > 5000000) {
         d->error = 1;
         return -1;
       }
       Node *sibling = resolve(d, item);
+      if (r->offsets && sibling && sibling->kind == Dict) {
+        PageOffset *slot = &r->offsets[sibling->id % r->slots];
+        if (!slot->child) {
+          *slot = (PageOffset){parent, sibling, index - start};
+        }
+      }
       if (sibling == target) {
+        r->scan_parent = parent;
+        r->scan_item = item;
+        r->scan_offset = index - start;
         break;
       }
       Node *type = get(d, sibling, "Type");
@@ -104,7 +167,9 @@ static Node *destination_name(Document *d, Node *tree, Node *key) {
   return NULL;
 }
 
-static int destination(Document *d, Node *catalog, Node *dest, PdfLink *link) {
+static int destination(LinkReader *r, Node *dest, PdfLink *link) {
+  Document *d = r->d;
+  Node *catalog = r->catalog;
   if (!dest) {
     return 0;
   }
@@ -150,8 +215,8 @@ static int destination(Document *d, Node *catalog, Node *dest, PdfLink *link) {
   if (link->count == 3 && link->args[2] < 0) {
     return 0;
   }
-  link->page = link->filename ? whole(at(d, dest, 0), -1)
-                              : destination_page(d, catalog, at(d, dest, 0));
+  link->page =
+      link->filename ? whole(at(d, dest, 0), -1) : destination_page(r, at(d, dest, 0));
   return link->page >= 0;
 }
 
@@ -177,15 +242,6 @@ static void clear_link(PdfLink *link) {
   free(link->filename);
   free(link->key_hex);
 }
-
-typedef struct {
-  Document *d;
-  Node *catalog, *path[32];
-  PdfPage *page;
-  size_t capacity, remaining;
-  int current, annotation;
-  const char *highlight;
-} LinkReader;
 
 static int remote_target(LinkReader *r, Node *a, PdfLink *link) {
   Document *d = r->d;
@@ -220,7 +276,7 @@ static int remote_target(LinkReader *r, Node *a, PdfLink *link) {
     r->remaining -= 2 * dest->len;
     return link->key_hex != NULL;
   }
-  return destination(d, r->catalog, dest, link);
+  return destination(r, dest, link);
 }
 
 static int action_target(LinkReader *r, Node *a, PdfLink *link) {
@@ -231,7 +287,7 @@ static int action_target(LinkReader *r, Node *a, PdfLink *link) {
   }
   if (named(kind, "GoTo")) {
     link->action = "GoTo";
-    return destination(d, r->catalog, get(d, a, "D"), link);
+    return destination(r, get(d, a, "D"), link);
   }
   if (named(kind, "GoToR")) {
     link->action = "GoToR";
@@ -305,8 +361,7 @@ static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
                   .new_window = -1,
                   .highlight = r->highlight,
                   .action = "Dest"};
-  if (!(action ? action_target(r, action, &link)
-               : destination(r->d, r->catalog, dest, &link))) {
+  if (!(action ? action_target(r, action, &link) : destination(r, dest, &link))) {
     clear_link(&link);
     return 0;
   }

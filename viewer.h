@@ -211,6 +211,12 @@ static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
   return links;
 }
 
+static ZxValue box_values(ZxRuntime *r, const double *box) {
+  ZxValue values[] = {zx_number(box[0]), zx_number(box[1]), zx_number(box[2]),
+                      zx_number(box[3])};
+  return zx_array(r, values, 4);
+}
+
 static ZxValue coordinate_values(ZxRuntime *r, const PdfCoordinates *c) {
   ZxValue result = zx_array(r, NULL, 0);
   for (size_t i = 0; i < c->count; ++i) {
@@ -399,7 +405,14 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "label"),
                     zx_utf8(r, "labelComplete"),
                     zx_utf8(r, "links"),
-                    zx_utf8(r, "linksComplete")};
+                    zx_utf8(r, "linksComplete"),
+                    zx_utf8(r, "userUnit"),
+                    zx_utf8(r, "rotation"),
+                    zx_utf8(r, "mediaBox"),
+                    zx_utf8(r, "cropBox"),
+                    zx_utf8(r, "bleedBox"),
+                    zx_utf8(r, "trimBox"),
+                    zx_utf8(r, "artBox")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -412,7 +425,14 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       zx_utf8(r, page.label ? page.label : ""),
                       zx_boolean(page.label != NULL),
                       link_values(r, &page),
-                      zx_boolean(page.links_complete)};
+                      zx_boolean(page.links_complete),
+                      zx_number(page.user_unit),
+                      zx_number(page.rotation),
+                      box_values(r, page.media_box),
+                      box_values(r, page.crop_box),
+                      box_values(r, page.bleed_box),
+                      box_values(r, page.trim_box),
+                      box_values(r, page.art_box)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);

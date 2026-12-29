@@ -51,7 +51,9 @@ typedef struct {
   size_t link_count;
   int links_complete;
   int count;
-  double width, height;
+  double width, height, user_unit;
+  int rotation;
+  double media_box[4], crop_box[4], bleed_box[4], trim_box[4], art_box[4];
   char *text, *label;
   cairo_surface_t *surface;
   PdfAnnotation *annotations;

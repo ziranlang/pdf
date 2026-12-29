@@ -52,46 +52,71 @@ typedef struct {
   int rotation;
 } PageInfo;
 
-static int page_tree(Document *d, Node *node, int *index, PageInfo inherited,
-                     PageInfo *out, int depth) {
-  if (depth > 48 || !node || node->kind != Dict || ++d->work > 2000000) {
-    return 0;
-  }
-  Node *v;
-  if ((v = get(d, node, "MediaBox"))) {
-    inherited.media = v;
-  }
-  if ((v = get(d, node, "CropBox"))) {
-    inherited.crop = v;
-  }
-  if ((v = get(d, node, "Resources"))) {
-    inherited.resources = v;
-  }
-  inherited.rotation = whole(get(d, node, "Rotate"), inherited.rotation);
-  if (named(get(d, node, "Type"), "Page")) {
-    if ((*index)-- == 0) {
-      inherited.page = node;
-      *out = inherited;
-      return 1;
+/* Visit only the branch containing the requested page. Inheritable values
+ * belong to that path, never to preceding siblings or their descendants. */
+static int page_tree(Document *d, Node *node, int index, PageInfo *info) {
+  for (int depth = 0; depth <= 48; depth++) {
+    if (!node || node->kind != Dict || ++d->work > 2000000) {
+      return 0;
     }
-    return 0;
-  }
-  Node *kids = get(d, node, "Kids");
-  if (!kids || kids->kind != Array) {
-    return 0;
-  }
-  for (Node *kid = kids->first; kid && !d->error; kid = kid->next) {
-    Node *child = resolve(d, kid);
-    int n = whole(get(d, child, "Count"), 0);
-    if (n > 0 && n <= *index) {
-      *index -= n;
-      continue;
+    Node *v;
+    if ((v = get(d, node, "MediaBox")) && v->kind != Null) {
+      info->media = v;
     }
-    if (page_tree(d, child, index, inherited, out, depth + 1)) {
-      return 1;
+    if ((v = get(d, node, "CropBox")) && v->kind != Null) {
+      info->crop = v;
+    }
+    if ((v = get(d, node, "Resources")) && v->kind != Null) {
+      info->resources = v;
+    }
+    info->rotation = whole(get(d, node, "Rotate"), info->rotation);
+    Node *type = get(d, node, "Type");
+    if (depth && named(type, "Page")) {
+      info->page = node;
+      return index == 0;
+    }
+    Node *kids = get(d, node, "Kids");
+    if (!named(type, "Pages") || !kids || kids->kind != Array) {
+      return 0;
+    }
+    Node *parent = node;
+    node = NULL;
+    for (Node *kid = kids->first; kid; kid = kid->next) {
+      Node *child = resolve(d, kid);
+      Node *kind = get(d, child, "Type");
+      int count = named(kind, "Page")    ? 1
+                  : named(kind, "Pages") ? whole(get(d, child, "Count"), 0)
+                                         : 0;
+      if (kid->kind != Reference || count <= 0 || ++d->work > 2000000) {
+        return 0;
+      }
+      if (index < count) {
+        if (get(d, child, "Parent") != parent) {
+          return 0;
+        }
+        node = child;
+        break;
+      }
+      index -= count;
     }
   }
   return 0;
+}
+
+static int page_box(Document *d, Node *value, const double *defaults, double *out) {
+  if (defaults && (!value || value->kind == Null)) {
+    memcpy(out, defaults, 4 * sizeof *out);
+    return 1;
+  }
+  double rect[4];
+  if (!value || value->count != 4 || !numbers(d, value, rect, 4)) {
+    return 0;
+  }
+  for (int i = 0; i < 2; i++) {
+    out[i] = fmin(rect[i], rect[i + 2]);
+    out[i + 2] = fmax(rect[i], rect[i + 2]);
+  }
+  return 1;
 }
 
 typedef struct {
@@ -2945,19 +2970,28 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   page->count = whole(get(d, tree, "Count"), 0);
   int requested = index;
   PageInfo info = {0};
-  if (index >= page->count || !page_tree(d, tree, &index, (PageInfo){0}, &info, 0)) {
+  if (index >= page->count || !page_tree(d, tree, index, &info)) {
     return 0;
   }
   page->label = page_label(d, catalog, requested, page->count);
-  double box[4], crop[4];
-  if (!numbers(d, info.media, box, 4)) {
+  double *box = page->crop_box;
+  if (!page_box(d, info.media, NULL, page->media_box) ||
+      !page_box(d, info.crop, page->media_box, box)) {
     return 0;
   }
-  if (numbers(d, info.crop, crop, 4)) {
-    for (int i = 0; i < 2; i++) {
-      box[i] = fmax(box[i], crop[i]);
-      box[i + 2] = fmin(box[i + 2], crop[i + 2]);
-    }
+  for (int i = 0; i < 2; i++) {
+    box[i] = fmax(box[i], page->media_box[i]);
+    box[i + 2] = fmin(box[i + 2], page->media_box[i + 2]);
+  }
+  if (!page_box(d, get(d, info.page, "BleedBox"), box, page->bleed_box) ||
+      !page_box(d, get(d, info.page, "TrimBox"), box, page->trim_box) ||
+      !page_box(d, get(d, info.page, "ArtBox"), box, page->art_box)) {
+    return 0;
+  }
+  Node *unit = get(d, info.page, "UserUnit");
+  page->user_unit = !unit || unit->kind == Null ? 1 : num(unit, 0);
+  if (!(page->user_unit > 0)) {
+    return 0;
   }
   double w = box[2] - box[0], h = box[3] - box[1];
   if (!(w > 0 && h > 0)) {
@@ -2967,15 +3001,17 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   if (rotation % 90) {
     return 0;
   }
-  page->width = rotation % 180 ? h : w;
-  page->height = rotation % 180 ? w : h;
+  page->rotation = rotation;
+  double width = rotation % 180 ? h : w, height = rotation % 180 ? w : h;
+  page->width = width * page->user_unit;
+  page->height = height * page->user_unit;
   double scale = edge / fmax(w, h);
-  if (!isfinite(scale)) {
+  if (!isfinite(scale / page->user_unit) || !(page->width > 0 && page->height > 0)) {
     return 0;
   }
-  page->surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
-                                             (int)fmax(1, round(page->width * scale)),
-                                             (int)fmax(1, round(page->height * scale)));
+  page->surface =
+      cairo_image_surface_create(CAIRO_FORMAT_RGB24, (int)fmax(1, round(width * scale)),
+                                 (int)fmax(1, round(height * scale)));
   cairo_t *cr = cairo_create(page->surface);
   cairo_set_source_rgb(cr, 1, 1, 1);
   cairo_paint(cr);
@@ -2999,7 +3035,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, catalog, info.page, notes, page, requested);
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);
-  index_layers(&canvas, get(d, catalog, "OCProperties"), scale);
+  index_layers(&canvas, get(d, catalog, "OCProperties"), scale / page->user_unit);
   Painter p = {.canvas = &canvas, .resources = info.resources};
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
   p.s.fill.components = p.s.stroke.components = 1;

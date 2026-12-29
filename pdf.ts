@@ -264,6 +264,15 @@ export interface PdfLink {
 }
 
 export interface PdfPage {
+  /** Points per default user-space unit. Width and height are rotated sizes in points. */
+  userUnit: number;
+  rotation: 0 | 90 | 180 | 270;
+  /** Unrotated user-space rectangles. The effective crop is clipped to the media. */
+  mediaBox: number[];
+  cropBox: number[];
+  bleedBox: number[];
+  trimBox: number[];
+  artBox: number[];
   links: PdfLink[];
   linksComplete: boolean;
   /** Logical page label. Without a label tree, the one-based page number. */

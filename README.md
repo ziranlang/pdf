@@ -11,6 +11,19 @@ count (`count`), rotated crop size in points (`width`, `height`), extracted
 `text` and a live `image` resource. A successful read replaces the previous
 image. Invalid requests and encrypted documents return `undefined`.
 
+The shared reader follows the requested branch of the PDF page tree. It inherits
+resources, media and crop rectangles and rotation from the closest defining
+ancestor. It checks parent links along that path and uses subtree counts to skip
+siblings. It does not audit every leaf. Local destinations on the same page
+reuse sibling offsets keyed by parent and child, with at most 8,192 slots.
+
+`rotation` gives clockwise degrees. `userUnit` gives points per user-space unit
+and affects physical size and zoom-dependent layers. It leaves the requested
+pixel edge unchanged. `mediaBox` and `cropBox` are normalized unrotated
+rectangles in user space, with the crop clipped to the media. `bleedBox`,
+`trimBox` and `artBox` give the normalized production rectangles from the page
+and default to the effective crop. They do not change the display crop.
+
 ```ts
 import { readPage } from "ziran/pdf/pdf";
 import type { Resource } from "ziran";

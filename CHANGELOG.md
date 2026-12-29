@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read nested PDF page layouts, print boxes and physical units, and speed up pages with many internal links.
+
 - Read PDF link chains, named navigation commands, local and remote destinations and URI targets.
 - Extract replacement text from PDF marked content and its linked structure elements.
 - Read logical PDF page labels with Unicode prefixes and decimal, Roman or alphabetic numbering.
