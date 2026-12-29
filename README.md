@@ -242,6 +242,25 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Article reading order
+
+`articles` lists article threads in catalog order. Each article has a title,
+author, object number and generation. `metadataNumber` and `metadataGeneration`
+identify an optional XML metadata stream, with zeroes for an absent reference.
+The reader does not interpret the XML. `beads` lists reading regions from the
+first region through one complete circuit. Each region includes its object
+identity, zero-based `page` and normalized `rect` in unrotated user space.
+`pageOrder` indexes the requested page's `B` array or is -1 when unlisted.
+This order can differ from the cross-page reading sequence. When the catalog
+omits `Threads`, the reader discovers articles through the requested page's
+beads in page order.
+
+The reader checks owners, forward and reverse references, page membership
+and nonempty rectangles. It omits broken circuits and clears `articlesComplete`
+for invalid references, duplicate page entries or exhausted budgets. A page
+read allows 1,024 threads, 1,024 regions in total, 1,024 page entries and
+1 MiB of article text. Reading articles never changes the page or its pixels.
+
 ### Bookmarks
 
 `outlines` contains the document's bookmarks in depth-first order on every

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read article regions in page and thread order, and speed up repeated links.
 - Read bookmark trees, styles and embedded PDF targets without opening files, and speed up named links.
 
 - Read page, Screen and widget navigation actions and measure split button captions with explicit font metrics.

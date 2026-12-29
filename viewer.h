@@ -389,6 +389,43 @@ static ZxValue box_values(ZxRuntime *r, const double *box) {
   return zx_array(r, values, 4);
 }
 
+static ZxValue article_values(ZxRuntime *r, const PdfPage *page) {
+  ZxValue articles = zx_array(r, NULL, 0);
+  if (!page->article_count) {
+    return articles;
+  }
+  ZxValue keys[] = {zx_utf8(r, "objectNumber"),   zx_utf8(r, "generation"),
+                    zx_utf8(r, "title"),          zx_utf8(r, "author"),
+                    zx_utf8(r, "metadataNumber"), zx_utf8(r, "metadataGeneration"),
+                    zx_utf8(r, "beads")};
+  ZxValue region_keys[] = {zx_utf8(r, "objectNumber"), zx_utf8(r, "generation"),
+                           zx_utf8(r, "page"), zx_utf8(r, "pageOrder"),
+                           zx_utf8(r, "rect")};
+  for (size_t i = 0; i < page->article_count; i++) {
+    const PdfArticle *a = page->articles + i;
+    ZxValue beads = zx_array(r, NULL, 0);
+    for (size_t j = 0; j < a->bead_count; j++) {
+      const PdfBead *b = a->beads + j;
+      ZxValue region[] = {zx_number(b->object_number), zx_number(b->generation),
+                          zx_number(b->page), zx_number(b->page_order),
+                          box_values(r, b->rect)};
+      zx_set(
+          r, beads, zx_number(j),
+          zx_object(r, region_keys, region, sizeof region_keys / sizeof *region_keys));
+    }
+    ZxValue values[] = {zx_number(a->object_number),
+                        zx_number(a->generation),
+                        zx_utf8(r, a->title ? a->title : ""),
+                        zx_utf8(r, a->author ? a->author : ""),
+                        zx_number(a->metadata_number),
+                        zx_number(a->metadata_generation),
+                        beads};
+    zx_set(r, articles, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return articles;
+}
+
 static ZxValue coordinate_values(ZxRuntime *r, const PdfCoordinates *c) {
   ZxValue result = zx_array(r, NULL, 0);
   for (size_t i = 0; i < c->count; ++i) {
@@ -621,7 +658,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "pageActions"),
                     zx_utf8(r, "pageActionsComplete"),
                     zx_utf8(r, "outlines"),
-                    zx_utf8(r, "outlinesComplete")};
+                    zx_utf8(r, "outlinesComplete"),
+                    zx_utf8(r, "articles"),
+                    zx_utf8(r, "articlesComplete")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -649,7 +688,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       link_values(r, page.page_actions, page.page_action_count),
                       zx_boolean(page.page_actions_complete),
                       outline_values(r, &page),
-                      zx_boolean(page.outlines_complete)};
+                      zx_boolean(page.outlines_complete),
+                      article_values(r, &page),
+                      zx_boolean(page.articles_complete)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);

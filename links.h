@@ -18,6 +18,8 @@ typedef struct {
   int *complete;
   PageOffset *offsets;
   int slots;
+  Node *last_page;
+  int last_index;
   Node *scan_parent, *scan_item;
   int scan_offset;
   size_t capacity, remaining, target_steps, total;
@@ -27,9 +29,16 @@ typedef struct {
   const char *highlight, *trigger;
 } LinkReader;
 
+/* Keep missing entries distinct from broken indirect references. */
+static int matches_reference(Document *d, Node *node, const char *key, Node *expected) {
+  Node *raw = raw_field(d, node, key);
+  return expected ? raw && raw->kind == Reference && resolve(d, raw) == expected
+                  : !raw || raw->kind == Null;
+}
+
 /* A destination identifies a page object, not its position in the xref.
  * Count preceding siblings on the path back to the catalog's page tree. */
-static int destination_page(LinkReader *r, Node *target) {
+static int page_tree_index(LinkReader *r, Node *target) {
   Document *d = r->d;
   Node *catalog = r->catalog;
   if (!target || target->kind != Dict || !named(get(d, target, "Type"), "Page")) {
@@ -113,6 +122,20 @@ static int destination_page(LinkReader *r, Node *target) {
     target = parent;
   }
   return -1;
+}
+
+/* Consecutive links and article regions often share a destination. Cache
+ * only a validated page object within this document, never an object number. */
+static int destination_page(LinkReader *r, Node *target) {
+  if (target && target == r->last_page) {
+    return r->last_index;
+  }
+  int index = page_tree_index(r, target);
+  if (index >= 0) {
+    r->last_page = target;
+    r->last_index = index;
+  }
+  return index;
 }
 
 /* Destination strings are byte keys, including embedded zero bytes. */

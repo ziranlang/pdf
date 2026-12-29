@@ -6,7 +6,17 @@
 #include "labels.h"
 #include "glyphs.inc"
 
+static void clear_article(PdfArticle *article) {
+  free(article->title);
+  free(article->author);
+  free(article->beads);
+}
+
 void pdf_page_clear(PdfPage *page) {
+  for (size_t i = 0; i < page->article_count; i++) {
+    clear_article(page->articles + i);
+  }
+  free(page->articles);
   for (size_t i = 0; i < page->annotation_count; i++) {
     PdfAnnotation *a = &page->annotations[i];
     if (a->border_details) {
@@ -145,6 +155,205 @@ static int page_box(Document *d, Node *value, const double *defaults, double *ou
     out[i + 2] = fmax(rect[i], rect[i + 2]);
   }
   return 1;
+}
+
+/* Beads form a circular doubly linked list. Publish a thread only after
+ * checking the closing edge, so a broken cycle never becomes a reading path. */
+typedef struct {
+  LinkReader links;
+  size_t regions;
+  PdfBead **index;
+} ArticleReader;
+
+static PdfBead **bead_slot(ArticleReader *r, int id) {
+  unsigned slot = (unsigned)id % 2048;
+  while (r->index[slot] && r->index[slot]->object_number != id) {
+    slot = (slot + 1) % 2048;
+  }
+  return r->index + slot;
+}
+
+static int article_info(ArticleReader *r, Node *thread, PdfArticle *article) {
+  Document *d = r->links.d;
+  Node *raw = raw_field(d, thread, "I");
+  if (raw && raw->kind != Null) {
+    Node *info = resolve(d, raw);
+    if (!info || info->kind != Dict) {
+      return 0;
+    }
+    Node *title = raw_field(d, info, "Title"), *author = raw_field(d, info, "Author");
+    if (title && !(article->title = target_string(&r->links, resolve(d, title), 0))) {
+      return 0;
+    }
+    if (author &&
+        !(article->author = target_string(&r->links, resolve(d, author), 0))) {
+      return 0;
+    }
+  }
+  raw = raw_field(d, thread, "Metadata");
+  if (raw && raw->kind != Null) {
+    Node *stream = resolve(d, raw);
+    if (raw->kind != Reference || !stream || stream->kind != Stream ||
+        !named(get(d, stream, "Type"), "Metadata") ||
+        !named(get(d, stream, "Subtype"), "XML")) {
+      return 0;
+    }
+    article->metadata_number = raw->id;
+    article->metadata_generation = raw->gen;
+  }
+  return 1;
+}
+
+static int article_ring(ArticleReader *r, Node *ref, PdfArticle *article) {
+  Document *d = r->links.d;
+  Node *thread = resolve(d, ref), *type = raw_field(d, thread, "Type");
+  if (!ref || ref->kind != Reference || !thread || thread->kind != Dict ||
+      (type && !named(resolve(d, type), "Thread"))) {
+    return 0;
+  }
+  article->object_number = ref->id;
+  article->generation = ref->gen;
+  Node *first = raw_field(d, thread, "F"), *start = resolve(d, first), *prev = NULL;
+  if (!first || first->kind != Reference || !start || start->kind != Dict) {
+    return 0;
+  }
+  size_t capacity = 0;
+  for (Node *it = first;;) {
+    if (!it || it->kind != Reference || *bead_slot(r, it->id)) {
+      return 0;
+    }
+    Node *node = resolve(d, it);
+    if (!node || node->kind != Dict) {
+      return 0;
+    }
+    if (prev && node == start) {
+      return matches_reference(d, start, "V", prev) && article_info(r, thread, article);
+    }
+    if (r->regions >= 1024) {
+      return 0;
+    }
+    r->regions++;
+    Node *owner = raw_field(d, node, "T"), *page = raw_field(d, node, "P");
+    type = raw_field(d, node, "Type");
+    if ((type && !named(resolve(d, type), "Bead")) ||
+        ((!prev || owner) && !matches_reference(d, node, "T", thread)) ||
+        (prev && !matches_reference(d, node, "V", prev)) || !page ||
+        page->kind != Reference) {
+      return 0;
+    }
+    PdfBead bead = {.object_number = it->id, .generation = it->gen, .page_order = -1};
+    if (!page_box(d, get(d, node, "R"), NULL, bead.rect) ||
+        bead.rect[0] == bead.rect[2] || bead.rect[1] == bead.rect[3]) {
+      return 0;
+    }
+    bead.page = destination_page(&r->links, resolve(d, page));
+    if (bead.page < 0) {
+      return 0;
+    }
+    r->links.total++;
+    if (article->bead_count == capacity) {
+      capacity = capacity ? 2 * capacity : 2;
+      PdfBead *items = realloc(article->beads, capacity * sizeof *items);
+      if (!items) {
+        return 0;
+      }
+      article->beads = items;
+    }
+    article->beads[article->bead_count++] = bead;
+    prev = node;
+    it = raw_field(d, node, "N");
+  }
+}
+
+static int append_article(ArticleReader *r, Node *ref, Node *required, int requested) {
+  PdfPage *page = r->links.page;
+  PdfArticle article = {0};
+  if (!article_ring(r, ref, &article)) {
+    clear_article(&article);
+    return 0;
+  }
+  if (required) {
+    size_t i = 0;
+    while (i < article.bead_count && article.beads[i].object_number != required->id) {
+      i++;
+    }
+    if (i == article.bead_count || article.beads[i].generation != required->gen ||
+        article.beads[i].page != requested) {
+      clear_article(&article);
+      return 0;
+    }
+  }
+  for (size_t i = 0; i < article.bead_count; i++) {
+    PdfBead *bead = article.beads + i;
+    *bead_slot(r, bead->object_number) = bead;
+  }
+  page->articles[page->article_count++] = article;
+  return 1;
+}
+
+static void pdf_articles(Document *d, Node *catalog, Node *owner, PdfPage *page,
+                         int requested) {
+  page->articles_complete = 1;
+  Node *threads = raw_field(d, catalog, "Threads"), *order = raw_field(d, owner, "B");
+  if (!threads && !order) {
+    return;
+  }
+  Node *list = resolve(d, threads), *local = resolve(d, order);
+  if ((threads && (!list || list->kind != Array || list->count > 1024)) ||
+      (order && (!local || local->kind != Array || local->count > 1024))) {
+    page->articles_complete = 0;
+    return;
+  }
+  int count = list ? list->count : local->count;
+  if (!count) {
+    if (local && local->count) {
+      page->articles_complete = 0;
+    }
+    return;
+  }
+  ArticleReader r = {
+      .links = {.d = d, .catalog = catalog, .page = page, .remaining = 1048576}};
+  r.index = reserve(d, 2048 * sizeof *r.index);
+  page->articles = calloc(count, sizeof *page->articles);
+  if (!page->articles || !r.index) {
+    page->articles_complete = 0;
+    return;
+  }
+  for (Node *it = list ? list->first : NULL; it; it = it->next) {
+    if (!append_article(&r, it, NULL, requested)) {
+      page->articles_complete = 0;
+    }
+  }
+  int position = 0, steps = 0;
+  for (Node *it = local ? local->first : NULL; it; it = it->next, position++) {
+    if (it->kind != Reference) {
+      page->articles_complete = 0;
+      continue;
+    }
+    /* Without a catalog list, a later bead can identify its thread through
+     * the preceding beads. Only the first must carry an explicit owner. */
+    if (!list && !*bead_slot(&r, it->id)) {
+      Node *node = resolve(d, it);
+      while (node && node->kind == Dict && ++steps <= 1024) {
+        Node *thread = raw_field(d, node, "T");
+        if (thread) {
+          if (!append_article(&r, thread, it, requested)) {
+            page->articles_complete = 0;
+          }
+          break;
+        }
+        Node *prev = raw_field(d, node, "V");
+        node = prev && prev->kind == Reference ? resolve(d, prev) : NULL;
+      }
+    }
+    PdfBead *bead = *bead_slot(&r, it->id);
+    if (!bead || bead->generation != it->gen || bead->page != requested ||
+        bead->page_order >= 0) {
+      page->articles_complete = 0;
+    } else {
+      bead->page_order = position;
+    }
+  }
 }
 
 typedef struct {
@@ -3067,6 +3276,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, catalog, info.page, notes, page, requested);
   pdf_outlines(d, catalog, page, requested);
+  pdf_articles(d, catalog, info.page, page, requested);
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);
   index_layers(&canvas, get(d, catalog, "OCProperties"), scale / page->user_unit);
   Painter p = {.canvas = &canvas, .resources = info.resources};

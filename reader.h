@@ -108,6 +108,21 @@ typedef struct {
 } PdfWidget;
 
 typedef struct {
+  int object_number, generation, page, page_order;
+  double rect[4];
+} PdfBead;
+
+typedef struct {
+  int object_number, generation, metadata_number, metadata_generation;
+  char *title, *author;
+  PdfBead *beads;
+  size_t bead_count;
+} PdfArticle;
+
+typedef struct {
+  PdfArticle *articles;
+  size_t article_count;
+  int articles_complete;
   PdfOutline *outlines;
   size_t outline_count;
   int outlines_complete;

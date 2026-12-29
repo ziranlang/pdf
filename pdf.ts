@@ -385,7 +385,29 @@ export interface PdfOutline {
   actions: PdfNavigation[];
 }
 
+/** A reading region in an article's circular sequence. */
+export interface PdfBead {
+  objectNumber: number;
+  generation: number;
+  page: number;
+  /** Index in the requested page's B array, or -1 when absent. */
+  pageOrder: number;
+  rect: number[];
+}
+
+export interface PdfArticle {
+  objectNumber: number;
+  generation: number;
+  title: string;
+  author: string;
+  metadataNumber: number;
+  metadataGeneration: number;
+  beads: PdfBead[];
+}
+
 export interface PdfPage {
+  articles: PdfArticle[];
+  articlesComplete: boolean;
   outlines: PdfOutline[];
   outlinesComplete: boolean;
   widgets: PdfWidget[];

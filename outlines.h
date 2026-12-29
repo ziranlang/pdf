@@ -9,14 +9,6 @@ typedef struct {
   int requested;
 } OutlineReader;
 
-/* The sibling list must lead back to this exact parent and predecessor.
- * Keep missing entries distinct from broken indirect references. */
-static int outline_ref(Document *d, Node *node, const char *key, Node *expected) {
-  Node *raw = raw_field(d, node, key);
-  return expected ? raw && raw->kind == Reference && resolve(d, raw) == expected
-                  : !raw || raw->kind == Null;
-}
-
 static int outline_style(Document *d, Node *node, PdfOutline *item) {
   Node *color = raw_field(d, node, "C"), *flags = raw_field(d, node, "F"),
        *ref = raw_field(d, node, "SE");
@@ -68,8 +60,8 @@ static int outline_children(OutlineReader *r, Node *owner, int parent, int visib
       return -1;
     }
     Node *node = resolve(d, ref);
-    if (!node || node->kind != Dict || !outline_ref(d, node, "Parent", owner) ||
-        !outline_ref(d, node, "Prev", prev)) {
+    if (!node || node->kind != Dict || !matches_reference(d, node, "Parent", owner) ||
+        !matches_reference(d, node, "Prev", prev)) {
       return -1;
     }
     unsigned slot = (unsigned)ref->id % 2048;
@@ -125,7 +117,7 @@ static int outline_children(OutlineReader *r, Node *owner, int parent, int visib
     prev = node;
     ref = raw_field(d, node, "Next");
   }
-  return outline_ref(d, owner, "Last", prev) ? rows : -1;
+  return matches_reference(d, owner, "Last", prev) ? rows : -1;
 }
 
 static void pdf_outlines(Document *d, Node *catalog, PdfPage *page, int requested) {
