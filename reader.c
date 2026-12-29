@@ -115,8 +115,16 @@ typedef struct {
   int ready;
 } Transfer;
 
+typedef struct SoftMask SoftMask;
+
+struct SoftMask {
+  cairo_surface_t *surface;
+  SoftMask *next;
+};
+
 typedef struct {
   Color fill, stroke;
+  SoftMask *mask;
   Transfer *transfer;
   double size, leading, spacing, word, rise, scale;
   int mode;
@@ -128,7 +136,9 @@ typedef struct {
   cairo_t *cr;
   char *text;
   size_t used, capacity;
-  int depth;
+  int depth, masking;
+  Node *mask_forms[12];
+  SoftMask *masks;
   size_t pixels;
   Node *transfer_spec;
   Transfer *transfer;
@@ -793,16 +803,47 @@ static void matrix(cairo_t *cr, double *v) {
   cairo_transform(cr, &m);
 }
 
+/* The mask is fixed in device space at gs time. Keep the source locked
+ * to its own draw-time transform while applying the saved coverage. */
+static void begin_mask(cairo_t *cr, SoftMask *mask) {
+  if (mask) {
+    cairo_save(cr);
+    cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+    cairo_reset_clip(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+  }
+}
+
+static void end_mask(cairo_t *cr, SoftMask *mask) {
+  if (mask) {
+    cairo_pop_group_to_source(cr);
+    cairo_identity_matrix(cr);
+    cairo_mask_surface(cr, mask->surface, 0, 0);
+    cairo_restore(cr);
+  }
+}
+
+static void paint_mark(Painter *p, int stroke) {
+  State *s = &p->s;
+  cairo_t *cr = p->canvas->cr;
+  begin_mask(cr, s->mask);
+  source_color(cr, stroke ? s->stroke : s->fill, s->transfer);
+  if (stroke) {
+    cairo_stroke_preserve(cr);
+  } else {
+    cairo_fill_preserve(cr);
+  }
+  end_mask(cr, s->mask);
+}
+
 static void paint_path(Painter *p, int fill, int stroke, int even) {
   cairo_t *cr = p->canvas->cr;
   if (fill) {
     cairo_set_fill_rule(cr, even ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
-    source_color(cr, p->s.fill, p->s.transfer);
-    cairo_fill_preserve(cr);
+    paint_mark(p, 0);
   }
   if (stroke) {
-    source_color(cr, p->s.stroke, p->s.transfer);
-    cairo_stroke_preserve(cr);
+    paint_mark(p, 1);
   }
   if (p->clip) {
     cairo_set_fill_rule(cr, p->clip == 2 ? CAIRO_FILL_RULE_EVEN_ODD
@@ -833,7 +874,10 @@ static void dash(Document *d, cairo_t *cr, Node *list, double phase) {
   }
 }
 
+static void set_soft_mask(Painter *p, Node *spec);
+
 static void graphics_state(Painter *p, Node *dict) {
+  set_soft_mask(p, get(p->canvas->d, dict, "SMask"));
   set_transfer(p, dict);
   Document *d = p->canvas->d;
   cairo_t *cr = p->canvas->cr;
@@ -1240,6 +1284,7 @@ static void shading(Painter *p, Node *v) {
     cairo_append_path(cr, path);
     cairo_path_destroy(path);
   }
+  begin_mask(cr, p->s.mask);
   cairo_set_source(cr, canvas->gradient);
   if (p->s.transfer) {
     /* Apply transfer after interpolation, keeping the cached pattern raw. */
@@ -1251,6 +1296,7 @@ static void shading(Painter *p, Node *v) {
     cairo_pop_group_to_source(cr);
   }
   cairo_paint_with_alpha(cr, p->s.fill.alpha);
+  end_mask(cr, p->s.mask);
   cairo_restore(cr);
 }
 
@@ -1492,8 +1538,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   int masked = !opacity && numbers(d, mask, bounds, 2 * n);
   int gray = !palette.tint && !palette.cal && !palette.bytes && !matted && n == 1 &&
              !stencil && !masked && range[0] == 0 && range[1] == 1;
-  if (!p->s.transfer && !opacity && gray && p->s.fill.alpha == 1 &&
-      gray_page(p->canvas->cr, data.p, w, h, bits)) {
+  if (!p->canvas->masking && !p->s.mask && !p->s.transfer && !opacity && gray &&
+      p->s.fill.alpha == 1 && gray_page(p->canvas->cr, data.p, w, h, bits)) {
     return;
   }
   int rgb = !palette.cal && !matted && n == 3 && bits == 8 && range[0] == 0 &&
@@ -1656,6 +1702,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   }
   cairo_t *cr = p->canvas->cr;
   cairo_save(cr);
+  /* An image's own soft mask supersedes the graphics-state mask. */
+  SoftMask *active = has_soft ? NULL : p->s.mask;
+  begin_mask(cr, active);
   cairo_translate(cr, 0, 1);
   cairo_scale(cr, 1. / w, -1. / h);
   cairo_set_source_surface(cr, surface, 0, 0);
@@ -1693,6 +1742,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   } else {
     cairo_paint_with_alpha(cr, p->s.fill.alpha);
   }
+  end_mask(cr, active);
   cairo_restore(cr);
   cairo_surface_destroy(surface);
 }
@@ -1795,6 +1845,119 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
   cairo_path_destroy(path);
 }
 
+static void set_soft_mask(Painter *p, Node *spec) {
+  if (!spec) {
+    return;
+  }
+  if (named(spec, "None")) {
+    p->s.mask = NULL;
+    return;
+  }
+  Canvas *canvas = p->canvas;
+  Document *d = canvas->d;
+  Node *type = get(d, spec, "Type"), *kind = get(d, spec, "S");
+  Node *form = get(d, spec, "G"), *group = get(d, form, "Group");
+  int light = named(kind, "Luminosity");
+  double box[4];
+  if (spec->kind != Dict || (type && !named(type, "Mask")) ||
+      (!light && !named(kind, "Alpha")) || !form || form->kind != Stream ||
+      !named(get(d, form, "Subtype"), "Form") ||
+      !named(get(d, group, "S"), "Transparency") ||
+      !exact_numbers(d, get(d, form, "BBox"), box, 4) || canvas->depth >= 12) {
+    return;
+  }
+  for (int i = 0; i < canvas->masking; i++) {
+    if (canvas->mask_forms[i] == form) {
+      d->error = 1;
+      return;
+    }
+  }
+  Color backdrop = {0};
+  if (light) {
+    int n = device_channels(d, get(d, group, "CS"));
+    Node *bc = get(d, spec, "BC");
+    double values[4] = {0, 0, 0, 1};
+    if (!n || (bc && !exact_numbers(d, bc, values, n))) {
+      return;
+    }
+    color(&backdrop, values, n);
+  }
+  Node *tr = get(d, spec, "TR");
+  PdfFunction *fn = NULL;
+  if (raw_field(d, spec, "TR") && !named(tr, "Identity")) {
+    fn = read_function(d, tr, 1);
+    if (!fn || fn->domain[0] != 0 || fn->domain[1] != 1) {
+      return;
+    }
+  }
+  cairo_t *cr = canvas->cr;
+  cairo_surface_t *page = cairo_get_target(cr);
+  int w = cairo_image_surface_get_width(page), h = cairo_image_surface_get_height(page);
+  size_t pixels = (size_t)w * h;
+  if (canvas->pixels + pixels > 67108864) {
+    d->error = 1;
+    return;
+  }
+  canvas->pixels += pixels;
+  SoftMask *mask = reserve(d, sizeof *mask);
+  if (!mask) {
+    return;
+  }
+  mask->surface = cairo_image_surface_create(CAIRO_FORMAT_A8, w, h);
+  mask->next = canvas->masks;
+  canvas->masks = mask;
+  /* Inherit line styles and the current transform, but isolate group
+   * compositing from the caller's alpha, clip and transfer state. */
+  cairo_save(cr);
+  cairo_reset_clip(cr);
+  cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+  cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+  if (light) {
+    cairo_set_source_rgb(cr, backdrop.rgb[0], backdrop.rgb[1], backdrop.rgb[2]);
+    cairo_paint(cr);
+  }
+  State saved = p->s;
+  p->s.mask = NULL;
+  p->s.transfer = NULL;
+  p->s.fill.alpha = p->s.stroke.alpha = 1;
+  canvas->mask_forms[canvas->masking++] = form;
+  nested(p, form, get(d, form, "Resources"), 1);
+  canvas->masking--;
+  p->s = saved;
+  cairo_surface_t *layer = cairo_surface_reference(cairo_get_group_target(cr));
+  cairo_pattern_destroy(cairo_pop_group(cr));
+  cairo_restore(cr);
+  if (cairo_status(cr) || cairo_surface_status(mask->surface) ||
+      cairo_image_surface_get_width(layer) != w ||
+      cairo_image_surface_get_height(layer) != h) {
+    d->error = 1;
+  }
+  cairo_surface_flush(layer);
+  for (int y = 0; y < h && !d->error; y++) {
+    const uint32_t *row = (const uint32_t *)(cairo_image_surface_get_data(layer) +
+                                             y * cairo_image_surface_get_stride(layer));
+    unsigned char *out = cairo_image_surface_get_data(mask->surface) +
+                         y * cairo_image_surface_get_stride(mask->surface);
+    for (int x = 0; x < w; x++) {
+      uint32_t v = row[x];
+      unsigned a =
+          light
+              ? (30 * ((v >> 16) & 255) + 59 * ((v >> 8) & 255) + 11 * (v & 255) + 50) /
+                    100
+              : v >> 24;
+      if (fn) {
+        double mapped;
+        evaluate_function(fn, a / 255., &mapped);
+        a = (unsigned)round(255 * unit(mapped));
+      }
+      out[x] = a;
+    }
+  }
+  cairo_surface_destroy(layer);
+  cairo_surface_mark_dirty(mask->surface);
+  p->s.mask = mask;
+}
+
 static void xobject(Painter *p, Node *s) {
   Document *d = p->canvas->d;
   Node *type = get(d, s, "Subtype");
@@ -1885,7 +2048,9 @@ static void show_text(Painter *p, Node *v) {
     d->error = 1;
     return;
   }
-  append_text(canvas, str);
+  if (!canvas->masking) {
+    append_text(canvas, str);
+  }
   free(str);
   Node *font = s->font, *base = get(d, font, "BaseFont"),
        *widths = get(d, font, "Widths");
@@ -1927,13 +2092,11 @@ static void show_text(Painter *p, Node *v) {
         (s->size * advance + s->spacing + (ch == 32 ? s->word : 0)) * s->scale, 0);
   }
   if ((s->mode & 3) == 0 || (s->mode & 3) == 2) {
-    source_color(cr, s->fill, s->transfer);
     cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
-    cairo_fill_preserve(cr);
+    paint_mark(p, 0);
   }
   if ((s->mode & 3) == 1 || (s->mode & 3) == 2) {
-    source_color(cr, s->stroke, s->transfer);
-    cairo_stroke_preserve(cr);
+    paint_mark(p, 1);
   }
   if (s->mode >= 4) {
     if (p->letters) {
@@ -2260,6 +2423,9 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   appearances(&p, notes, catalog);
   if (canvas.gradient) {
     cairo_pattern_destroy(canvas.gradient);
+  }
+  for (SoftMask *mask = canvas.masks; mask; mask = mask->next) {
+    cairo_surface_destroy(mask->surface);
   }
   page->text = canvas.text ? canvas.text : copy_text("");
   int ok = page->text && !d->error && !cairo_status(cr) &&

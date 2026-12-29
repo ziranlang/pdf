@@ -44,6 +44,13 @@ shadings before compositing. `TR2` takes precedence over `TR`. A single
 function controls all channels. Four-function arrays must also have a valid
 gray/black entry, which the RGB output device does not use. `Identity` and
 `TR2` set to `Default` restore the default linear response.
+Graphics-state soft masks render a transparency form at the transform in
+effect when the mask is selected. Alpha masks use coverage. Luminosity
+masks use device color spaces and a backdrop, then convert the rendered
+RGB group to luminosity. Mask transfer is independent of color transfer.
+Each selection uses a page-sized mask within the shared pixel budget.
+Native CMYK blending, knockout groups and non-device luminosity spaces
+are outside this implementation.
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device
