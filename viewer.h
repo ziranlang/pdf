@@ -111,6 +111,44 @@ static int integer(ZxRuntime *r, ZxValue object, const char *key) {
              : -1;
 }
 
+static ZxValue collection_values(ZxRuntime *r, const PdfCollection *c) {
+  if (!c->view) {
+    return zx_null();
+  }
+  ZxValue fields = zx_array(r, NULL, 0), rows = zx_array(r, NULL, 0);
+  ZxValue names[] = {zx_utf8(r, "key"),      zx_utf8(r, "label"),
+                     zx_utf8(r, "subtype"),  zx_utf8(r, "visible"),
+                     zx_utf8(r, "editable"), zx_utf8(r, "sortRank"),
+                     zx_utf8(r, "ascending")};
+  for (size_t i = 0; i < c->columns; i++) {
+    const PdfCollectionField *f = c->fields + i;
+    ZxValue values[] = {zx_utf8(r, f->key),      zx_utf8(r, f->label),
+                        zx_utf8(r, f->subtype),  zx_boolean(f->visible),
+                        zx_boolean(f->editable), zx_number(f->sort_rank),
+                        zx_boolean(f->ascending)};
+    zx_set(r, fields, zx_number(i),
+           zx_object(r, names, values, sizeof names / sizeof *names));
+  }
+  ZxValue keys[] = {zx_utf8(r, "value"), zx_utf8(r, "prefix")};
+  for (size_t i = 0; i < c->rows; i++) {
+    ZxValue row = zx_array(r, NULL, 0);
+    for (size_t j = 0; j < c->columns; j++) {
+      const PdfCollectionCell *cell = c->cells + i * c->columns + j;
+      ZxValue values[] = {cell->numeric ? zx_number(cell->number)
+                          : cell->text  ? zx_utf8(r, cell->text)
+                                        : zx_null(),
+                          cell->prefix ? zx_utf8(r, cell->prefix) : zx_null()};
+      zx_set(r, row, zx_number(j), zx_object(r, keys, values, 2));
+    }
+    zx_set(r, rows, zx_number(i), row);
+  }
+  ZxValue top[] = {zx_utf8(r, "view"), zx_utf8(r, "initialFile"), zx_utf8(r, "fields"),
+                   zx_utf8(r, "rows"), zx_utf8(r, "complete")};
+  ZxValue values[] = {zx_utf8(r, c->view), zx_number(c->initial_file), fields, rows,
+                      zx_boolean(c->complete)};
+  return zx_object(r, top, values, sizeof top / sizeof *top);
+}
+
 static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue files = zx_array(r, NULL, 0);
   if (!page->file_count) {
@@ -721,6 +759,7 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "annotationsComplete"),
                     zx_utf8(r, "files"),
                     zx_utf8(r, "filesComplete"),
+                    zx_utf8(r, "collection"),
                     zx_utf8(r, "label"),
                     zx_utf8(r, "labelComplete"),
                     zx_utf8(r, "links"),
@@ -755,6 +794,7 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       zx_boolean(page.annotations_complete),
                       file_values(r, &page),
                       zx_boolean(page.files_complete),
+                      collection_values(r, &page.collection),
                       zx_utf8(r, page.label ? page.label : ""),
                       zx_boolean(page.label != NULL),
                       link_values(r, page.links, page.link_count),

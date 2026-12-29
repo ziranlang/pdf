@@ -369,6 +369,23 @@ reader follows up to 32 tree levels with up to 4,096 children per branch and
 returns at most 4,096 UTF-8 bytes per label. An invalid or oversized label
 returns an empty string with `labelComplete` false.
 
+### PDF portfolios
+
+`page.collection` is null when the catalog has no collection. For a portfolio,
+`initialFile` identifies the entry in `files` whose name-tree key matches the
+opening byte string exactly. A value of −1 leaves the cover page selected.
+The reader reports the requested view and never opens an attachment or runs
+a custom navigator.
+
+`fields` follows column order, with unnumbered fields last. Hidden fields
+remain available. `sortRank` and `ascending` describe the viewer’s requested
+sort, with −1 for unused fields. Rows stay aligned with the `nameTree` entries
+at the start of `files`. Each cell keeps its prefix separate from the string,
+ISO date, number or null value. File-derived columns use the embedded file’s
+properties. A malformed declaration or a limit violation sets
+`collection.complete` to false. Limits are 64 columns, 16,384 cells and
+2 MiB of combined input and decoded text for labels, prefixes and values.
+
 ### File metadata
 
 `files` contains one record per association, in embedded-file name tree,

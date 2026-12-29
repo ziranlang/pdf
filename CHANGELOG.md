@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read PDF portfolio columns, values, opening files and sort preferences, and speed up large destination trees.
 - Read document properties and page modification dates, and speed up links across large destination lists.
 - Read slideshow timing and transition settings, and speed up links in legacy destination dictionaries.
 - Read opening destinations, facing pages and viewer preferences, and speed up links in large destination trees.

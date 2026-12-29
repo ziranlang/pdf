@@ -15,8 +15,8 @@ typedef struct {
 
 typedef struct NameLeaf {
   struct NameLeaf *next;
-  Node *names;
-  int indexed;
+  Node *names, *last;
+  int indexed, stride, used;
   Node *pairs[];
 } NameLeaf;
 
@@ -177,13 +177,17 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
         while (cache && cache->names != names) {
           cache = cache->next;
         }
-        int pairs = names->count / 2;
+        /* Sample large leaves. The binary search narrows each lookup to
+         * at most four previously validated keys between checkpoints. */
+        int stride = names->count > 2048 ? 4 : 1;
+        int pairs = (names->count / 2 + stride - 1) / stride;
         if (!cache && r->cached_pairs + pairs <= 4096) {
           cache = reserve(d, sizeof *cache + pairs * sizeof *cache->pairs);
           if (!cache) {
             return NULL;
           }
           cache->names = names;
+          cache->stride = stride;
           cache->next = r->leaves;
           r->leaves = cache;
           r->cached_pairs += pairs;
@@ -209,10 +213,16 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
             high = mid;
           }
         }
-        if (low < cache->indexed) {
-          return NULL;
+        if (low < cache->indexed ||
+            (cache->stride > 1 && compare_key(resolve(d, cache->last), key) >= 0)) {
+          if (!low || cache->stride == 1) {
+            return NULL;
+          }
+          it = cache->pairs[low - 1]->next->next;
+          cache = NULL;
+        } else {
+          it = cache->last->next->next;
         }
-        it = cache->pairs[low - 1]->next->next;
       }
       for (; it; it = it->next->next) {
         Node *k = resolve(d, it);
@@ -225,11 +235,13 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
         }
         if (cache) {
           if (k->len > 4096 ||
-              (cache->indexed &&
-               compare_key(resolve(d, cache->pairs[cache->indexed - 1]), k) >= 0)) {
+              (cache->last && compare_key(resolve(d, cache->last), k) >= 0)) {
             cache = NULL;
           } else {
-            cache->pairs[cache->indexed++] = it;
+            if (!(cache->used++ & (cache->stride - 1))) {
+              cache->pairs[cache->indexed++] = it;
+            }
+            cache->last = it;
           }
         }
         int cmp = compare_key(k, key);

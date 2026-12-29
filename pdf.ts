@@ -483,7 +483,38 @@ export interface PdfMetadata {
   complete: boolean;
 }
 
+export interface PdfCollectionField {
+  key: string;
+  label: string;
+  subtype:
+    | "S"
+    | "N"
+    | "D"
+    | "F"
+    | "Desc"
+    | "Size"
+    | "CompressedSize"
+    | "ModDate"
+    | "CreationDate";
+  visible: boolean;
+  editable: boolean;
+  /** Zero-based sort priority or -1 when unused. */
+  sortRank: number;
+  ascending: boolean;
+}
+
+export interface PdfCollection {
+  view: "D" | "T" | "H" | "C";
+  /** Index into files or -1 when the cover page is displayed. */
+  initialFile: number;
+  fields: PdfCollectionField[];
+  /** Rows follow the embedded name tree. Columns follow fields. */
+  rows: { value: string | number | null; prefix: string | null }[][];
+  complete: boolean;
+}
+
 export interface PdfPage {
+  collection: PdfCollection | null;
   metadata: PdfMetadata;
   presentation: PdfPresentation;
   openActions: PdfNavigation[];

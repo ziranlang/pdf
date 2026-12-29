@@ -145,7 +145,28 @@ typedef struct {
 } PdfMetadata;
 
 typedef struct {
+  char *key, *label;
+  const char *subtype;
+  int order, visible, editable, sort_rank, ascending;
+} PdfCollectionField;
+
+typedef struct {
+  char *text, *prefix;
+  double number;
+  int numeric;
+} PdfCollectionCell;
+
+typedef struct {
+  const char *view;
+  int initial_file, complete;
+  PdfCollectionField *fields;
+  PdfCollectionCell *cells;
+  size_t columns, rows;
+} PdfCollection;
+
+typedef struct {
   PdfMetadata metadata;
+  PdfCollection collection;
   PdfPresentation presentation;
   PdfLink *open_actions;
   size_t open_action_count;
