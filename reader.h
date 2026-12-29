@@ -49,7 +49,15 @@ typedef struct {
   char *mime, *created, *modified, *checksum;
 } PdfFile;
 
+typedef struct PdfTarget {
+  const char *relation;
+  int page, annotation;
+  char *name_hex, *page_key_hex, *annotation_name;
+  struct PdfTarget *next;
+} PdfTarget;
+
 typedef struct {
+  PdfTarget *target;
   int annotation, page, count, is_map, parent, new_window;
   unsigned retain;
   double args[4];

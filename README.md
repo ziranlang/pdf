@@ -261,12 +261,24 @@ URI actions have `page` set to -1 and an empty `fit`. `uri` and `base` keep
 the untrusted ASCII reference and catalog base separate. `isMap` records
 whether the action requests pointer coordinates. No target is opened.
 
-`action` distinguishes Dest, GoTo, URI, Named and GoToR. Named page commands
+`action` distinguishes Dest, GoTo, URI, Named, GoToR and GoToE. Named page commands
 resolve from the last local page in that chain, staying at the first or last
 page when navigation would go past it. Remote GoTo targets expose the
 untrusted filename, nullable `newWindow` preference and either a zero-based
 remote page or a `keyType` and exact `keyHex` bytes for a named destination.
 Remote files are never opened and their page ranges cannot be checked.
+
+GoToE records a destination in another document using the same remote
+operands. `filename` identifies the initial file when supplied. `targetPath`
+lists the declared steps in order. `P` moves to the parent document. `C`
+selects a child by embedded file key (`nameHex`) or by a page and attachment
+annotation. Numeric `page` and `annotation` selectors are zero-based, with
+-1 for absent indices. `pageKeyHex` preserves named page bytes and
+`annotationName` holds decoded text. Missing strings are null. A route can
+contain up to 32 steps, with 1,024 total steps per action list. The reader
+checks the route syntax without opening the attachment or following the path.
+Malformed routes leave the list incomplete. `targetPath` is empty for other
+actions and for GoToE with only an initial file.
 
 `linksComplete` is false for unresolved targets, unsupported actions, cycles
 or exhausted limits. The reader keeps the resolved prefix of each chain.

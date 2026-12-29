@@ -97,8 +97,13 @@ static int space(int c) {
   return c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32;
 }
 
-static int delim(int c) {
-  return space(c) || strchr("()<>[]{}/%", c) != NULL;
+/* Names, numbers and object references all scan to the same token boundary. */
+static int delim(unsigned char c) {
+  static const unsigned char boundary[256] = {
+      [0] = 1,   [9] = 1,   [10] = 1,  [12] = 1,  [13] = 1,  [32] = 1,
+      ['('] = 1, [')'] = 1, ['<'] = 1, ['>'] = 1, ['['] = 1, [']'] = 1,
+      ['{'] = 1, ['}'] = 1, ['/'] = 1, ['%'] = 1};
+  return boundary[c];
 }
 
 static int hexval(int c) {

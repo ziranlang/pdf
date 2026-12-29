@@ -172,6 +172,25 @@ static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
   return files;
 }
 
+static ZxValue target_steps(ZxRuntime *r, const PdfTarget *step) {
+  ZxValue steps = zx_array(r, NULL, 0);
+  for (int i = 0; step; i++, step = step->next) {
+    ZxValue keys[] = {zx_utf8(r, "relation"),   zx_utf8(r, "nameHex"),
+                      zx_utf8(r, "page"),       zx_utf8(r, "pageKeyHex"),
+                      zx_utf8(r, "annotation"), zx_utf8(r, "annotationName")};
+    ZxValue values[] = {zx_utf8(r, step->relation),
+                        step->name_hex ? zx_utf8(r, step->name_hex) : zx_null(),
+                        zx_number(step->page),
+                        step->page_key_hex ? zx_utf8(r, step->page_key_hex) : zx_null(),
+                        zx_number(step->annotation),
+                        step->annotation_name ? zx_utf8(r, step->annotation_name)
+                                              : zx_null()};
+    zx_set(r, steps, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return steps;
+}
+
 static ZxValue link_values(ZxRuntime *r, const PdfLink *items, size_t count) {
   ZxValue links = zx_array(r, NULL, 0);
   if (!count) {
@@ -185,7 +204,7 @@ static ZxValue link_values(ZxRuntime *r, const PdfLink *items, size_t count) {
       zx_utf8(r, "action"),     zx_utf8(r, "parent"),
       zx_utf8(r, "command"),    zx_utf8(r, "filename"),
       zx_utf8(r, "keyType"),    zx_utf8(r, "keyHex"),
-      zx_utf8(r, "newWindow")};
+      zx_utf8(r, "newWindow"),  zx_utf8(r, "targetPath")};
   for (size_t i = 0; i < count; i++) {
     const PdfLink *link = items + i;
     ZxValue args[4];
@@ -206,8 +225,8 @@ static ZxValue link_values(ZxRuntime *r, const PdfLink *items, size_t count) {
                         zx_utf8(r, link->filename ? link->filename : ""),
                         zx_utf8(r, link->key_type ? link->key_type : ""),
                         zx_utf8(r, link->key_hex ? link->key_hex : ""),
-                        link->new_window < 0 ? zx_null()
-                                             : zx_boolean(link->new_window)};
+                        link->new_window < 0 ? zx_null() : zx_boolean(link->new_window),
+                        target_steps(r, link->target)};
     zx_set(r, links, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }

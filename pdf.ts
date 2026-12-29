@@ -265,10 +265,20 @@ export interface PdfFile {
   volatile: boolean;
 }
 
+/** One parent or child step in a GoToE route. Numeric selectors use -1 when absent. */
+export interface PdfTargetStep {
+  relation: "P" | "C";
+  nameHex: string | null;
+  page: number;
+  pageKeyHex: string | null;
+  annotation: number;
+  annotationName: string | null;
+}
+
 export interface PdfNavigation {
   /** Annotation index, or -1 for a page's own open and close events. */
   annotation: number;
-  action: "Dest" | "GoTo" | "GoToR" | "Named" | "URI";
+  action: "Dest" | "GoTo" | "GoToR" | "GoToE" | "Named" | "URI";
   /** Index of the action containing this Next entry, or -1 for the primary target. */
   parent: number;
   command: "" | "FirstPage" | "LastPage" | "NextPage" | "PrevPage";
@@ -277,6 +287,8 @@ export interface PdfNavigation {
   keyType: "" | "name" | "string";
   keyHex: string;
   newWindow: boolean | null;
+  /** Declared embedded-document route, never followed. */
+  targetPath: PdfTargetStep[];
   /** Zero-based local or remote page, or -1 for a URI or remote named target. */
   page: number;
   fit: "" | "Fit" | "FitB" | "FitH" | "FitV" | "FitBH" | "FitBV" | "FitR" | "XYZ";

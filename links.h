@@ -20,7 +20,7 @@ typedef struct {
   int slots;
   Node *scan_parent, *scan_item;
   int scan_offset;
-  size_t capacity, remaining;
+  size_t capacity, remaining, target_steps;
   int current, annotation;
   const char *highlight, *trigger;
 } LinkReader;
@@ -188,7 +188,7 @@ static int destination(LinkReader *r, Node *dest, PdfLink *link) {
     }
   }
   if (!dest || dest->kind != Array || !dest->first ||
-      (!link->filename && dest->first->kind != Reference)) {
+      (!link->filename && !link->target && dest->first->kind != Reference)) {
     return 0;
   }
   Node *fit = at(d, dest, 1);
@@ -218,8 +218,8 @@ static int destination(LinkReader *r, Node *dest, PdfLink *link) {
   if (link->count == 3 && link->args[2] < 0) {
     return 0;
   }
-  link->page =
-      link->filename ? whole(at(d, dest, 0), -1) : destination_page(r, at(d, dest, 0));
+  link->page = (link->filename || link->target) ? whole(at(d, dest, 0), -1)
+                                                : destination_page(r, at(d, dest, 0));
   return link->page >= 0;
 }
 
@@ -244,17 +244,91 @@ static void clear_link(PdfLink *link) {
   free(link->base);
   free(link->filename);
   free(link->key_hex);
+  while (link->target) {
+    PdfTarget *step = link->target;
+    link->target = step->next;
+    free(step->name_hex);
+    free(step->page_key_hex);
+    free(step->annotation_name);
+    free(step);
+  }
 }
 
-static int remote_target(LinkReader *r, Node *a, PdfLink *link) {
+static char *target_string(LinkReader *r, Node *value, int bytes) {
+  if (!value || value->kind != String || value->len > r->remaining / (bytes ? 2 : 1)) {
+    return NULL;
+  }
+  char *text = bytes ? field_string(value, PT_STRING_BYTE) : decode_text(value);
+  if (!text || strlen(text) > r->remaining) {
+    free(text);
+    return NULL;
+  }
+  r->remaining -= strlen(text);
+  return text;
+}
+
+/* Keep the declared route through containing and embedded documents. Page
+ * and annotation selectors belong to each step's document, never the host. */
+static int embedded_path(LinkReader *r, Node *raw, PdfLink *link) {
   Document *d = r->d;
-  Node *file = get(d, a, "F"), *dest = get(d, a, "D"), *window = get(d, a, "NewWindow");
-  if (!file || !dest || (window && window->kind != Boolean)) {
-    return 0;
+  Node *seen[32];
+  PdfTarget **tail = &link->target;
+  for (size_t depth = 0; raw && raw->kind != Null; depth++) {
+    Node *dict = resolve(d, raw);
+    if (!dict || dict->kind != Dict || depth >= 32 || r->target_steps >= 1024) {
+      return 0;
+    }
+    for (size_t i = 0; i < depth; i++) {
+      if (seen[i] == dict) {
+        return 0;
+      }
+    }
+    seen[depth] = dict;
+    Node *relation = get(d, dict, "R"), *name = raw_field(d, dict, "N"),
+         *page = raw_field(d, dict, "P"), *annotation = raw_field(d, dict, "A");
+    PdfTarget *step = calloc(1, sizeof *step);
+    if (!step) {
+      return 0;
+    }
+    r->target_steps++;
+    *tail = step;
+    tail = &step->next;
+    step->page = step->annotation = -1;
+    if (named(relation, "P")) {
+      if (name || page || annotation) {
+        return 0;
+      }
+      step->relation = "P";
+    } else if (named(relation, "C")) {
+      step->relation = "C";
+      if (name) {
+        if (page || annotation ||
+            !(step->name_hex = target_string(r, resolve(d, name), 1))) {
+          return 0;
+        }
+      } else {
+        page = resolve(d, page);
+        annotation = resolve(d, annotation);
+        step->page = whole(page, -1);
+        step->annotation = whole(annotation, -1);
+        if (step->page < 0 && !(step->page_key_hex = target_string(r, page, 1))) {
+          return 0;
+        }
+        if (step->annotation < 0 &&
+            !(step->annotation_name = target_string(r, annotation, 0))) {
+          return 0;
+        }
+      }
+    } else {
+      return 0;
+    }
+    raw = raw_field(d, dict, "T");
   }
-  if (window) {
-    link->new_window = window->number != 0;
-  }
+  return 1;
+}
+
+static int remote_file(LinkReader *r, Node *file, PdfLink *link) {
+  Document *d = r->d;
   if (file->kind == Dict) {
     Node *type = get(d, file, "Type");
     if (type && !named(type, "Filespec")) {
@@ -262,14 +336,36 @@ static int remote_target(LinkReader *r, Node *a, PdfLink *link) {
     }
     file = get(d, file, raw_field(d, file, "UF") ? "UF" : "F");
   }
-  if (!file || file->kind != String || !file->len || file->len > r->remaining) {
+  link->filename = target_string(r, file, 0);
+  return link->filename && *link->filename;
+}
+
+static int remote_target(LinkReader *r, Node *a, PdfLink *link, int embedded) {
+  Document *d = r->d;
+  Node *file = raw_field(d, a, "F"), *dest = get(d, a, "D"),
+       *window = raw_field(d, a, "NewWindow");
+  if (!dest) {
     return 0;
   }
-  link->filename = decode_text(file);
-  if (!link->filename || !*link->filename || strlen(link->filename) > r->remaining) {
+  if (window && window->kind != Null) {
+    window = resolve(d, window);
+    if (!window || window->kind != Boolean) {
+      return 0;
+    }
+    link->new_window = window->number != 0;
+  }
+  if (file && file->kind != Null) {
+    file = resolve(d, file);
+    if (!file || !remote_file(r, file, link)) {
+      return 0;
+    }
+  }
+  if (embedded && !embedded_path(r, raw_field(d, a, "T"), link)) {
     return 0;
   }
-  r->remaining -= strlen(link->filename);
+  if (!link->filename && !link->target) {
+    return 0;
+  }
   if (dest->kind == Name || dest->kind == String) {
     if (dest->len > r->remaining / 2) {
       return 0;
@@ -294,7 +390,11 @@ static int action_target(LinkReader *r, Node *a, PdfLink *link) {
   }
   if (named(kind, "GoToR")) {
     link->action = "GoToR";
-    return remote_target(r, a, link);
+    return remote_target(r, a, link, 0);
+  }
+  if (named(kind, "GoToE")) {
+    link->action = "GoToE";
+    return remote_target(r, a, link, 1);
   }
   if (named(kind, "Named")) {
     link->action = "Named";
@@ -370,7 +470,7 @@ static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
     clear_link(&link);
     return 0;
   }
-  if (link.page >= 0 && !link.filename) {
+  if (link.page >= 0 && !link.filename && !link.target) {
     r->current = link.page;
   }
   int index = (int)(*length);
