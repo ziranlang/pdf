@@ -49,8 +49,13 @@ effect when the mask is selected. Alpha masks use coverage. Luminosity
 masks use device color spaces and a backdrop, then convert the rendered
 RGB group to luminosity. Mask transfer is independent of color transfer.
 Each selection uses a page-sized mask within the shared pixel budget.
-Native CMYK blending, knockout groups and non-device luminosity spaces
+Native CMYK blending and non-device luminosity spaces
 are outside this implementation.
+Transparency forms use an empty backdrop when isolated and the parent
+backdrop otherwise. Form opacity and masks apply at the group boundary.
+Vector knockout marks blend with the initial backdrop. Isolated DeviceGray
+forms convert vector colors before blending. Knockout of nested groups,
+images and shadings and general non-isolated outer blend modes remain limited.
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device

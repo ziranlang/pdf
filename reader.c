@@ -148,6 +148,8 @@ typedef struct {
 
 typedef struct {
   Canvas *canvas;
+  int knockout, gray;
+  cairo_surface_t *backdrop;
   Node *resources;
   State s;
   State saved[48];
@@ -823,6 +825,27 @@ static void end_mask(cairo_t *cr, SoftMask *mask) {
   }
 }
 
+/* Surface device offsets include the origin of a clipped Cairo group. */
+static void backdrop_source(cairo_t *cr, cairo_surface_t *backdrop) {
+  if (backdrop) {
+    cairo_matrix_t ctm;
+    cairo_get_matrix(cr, &ctm);
+    cairo_identity_matrix(cr);
+    cairo_set_source_surface(cr, backdrop, 0, 0);
+    cairo_set_matrix(cr, &ctm);
+  } else {
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+  }
+}
+
+static void shape(cairo_t *cr, int stroke) {
+  if (stroke) {
+    cairo_stroke_preserve(cr);
+  } else {
+    cairo_fill_preserve(cr);
+  }
+}
+
 static void paint_mark(Painter *p, int stroke) {
   State *s = &p->s;
   cairo_t *cr = p->canvas->cr;
@@ -844,13 +867,23 @@ static void paint_mark(Painter *p, int stroke) {
     cairo_path_destroy(path);
     cairo_set_matrix(cr, &ctm);
   }
-  begin_mask(cr, s->mask);
-  source_color(cr, stroke ? s->stroke : s->fill, s->transfer);
-  if (stroke) {
-    cairo_stroke_preserve(cr);
-  } else {
-    cairo_fill_preserve(cr);
+  Color ink = stroke ? s->stroke : s->fill;
+  if (p->gray) {
+    double gray = .30 * ink.rgb[0] + .59 * ink.rgb[1] + .11 * ink.rgb[2];
+    ink.rgb[0] = ink.rgb[1] = ink.rgb[2] = round(255 * gray) / 255.;
   }
+  if (p->knockout && !ink.palette.nonmarking) {
+    /* A new object's shape replaces earlier siblings, even when its
+     * opacity is fractional. Its blend sees the initial group backdrop. */
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    backdrop_source(cr, p->backdrop);
+    shape(cr, stroke);
+    cairo_restore(cr);
+  }
+  begin_mask(cr, s->mask);
+  source_color(cr, ink, s->transfer);
+  shape(cr, stroke);
   end_mask(cr, s->mask);
   if (s->mask && !stroke) {
     cairo_restore(cr);
@@ -1344,9 +1377,9 @@ static int gray_page(cairo_t *cr, const unsigned char *data, int w, int h, int b
   cairo_surface_t *page = cairo_get_target(cr);
   cairo_matrix_t m;
   cairo_get_matrix(cr, &m);
-  if (cairo_status(cr) || cairo_get_operator(cr) != CAIRO_OPERATOR_OVER || m.xx != w ||
-      m.yy != -h || m.xy || m.yx || m.x0 || m.y0 != h ||
-      cairo_image_surface_get_width(page) != w ||
+  if (cairo_get_group_target(cr) != page || cairo_status(cr) ||
+      cairo_get_operator(cr) != CAIRO_OPERATOR_OVER || m.xx != w || m.yy != -h ||
+      m.xy || m.yx || m.x0 || m.y0 != h || cairo_image_surface_get_width(page) != w ||
       cairo_image_surface_get_height(page) != h ||
       cairo_image_surface_get_format(page) != CAIRO_FORMAT_RGB24) {
     return 0;
@@ -1819,6 +1852,46 @@ static void inline_image(Painter *p, Cursor *c) {
 
 static void commands(Painter *, Cursor);
 
+static int group_attributes(Document *d, Node *group, Painter *child, int *isolated) {
+  Node *type = get(d, group, "Type"), *space = get(d, group, "CS");
+  Node *i = get(d, group, "I"), *k = get(d, group, "K");
+  int n = space ? device_channels(d, space) : 0;
+  if (!group || group->kind != Dict || (type && !named(type, "Group")) ||
+      !named(get(d, group, "S"), "Transparency") || (space && !n) ||
+      (i && i->kind != Boolean) || (k && k->kind != Boolean)) {
+    return 0;
+  }
+  *isolated = image_flag(i);
+  child->knockout = image_flag(k);
+  if (*isolated && space) {
+    child->gray = n == 1;
+  }
+  return 1;
+}
+
+static void composite_group(Painter *p, int isolated) {
+  cairo_t *cr = p->canvas->cr;
+  cairo_pop_group_to_source(cr);
+  /* Non-isolated pixels already include the original backdrop. Interpolate
+   * with it exactly once, including when the parent itself is translucent. */
+  if (!isolated && cairo_get_operator(cr) == CAIRO_OPERATOR_OVER) {
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+  }
+  if (p->s.mask) {
+    cairo_identity_matrix(cr);
+    cairo_push_group_with_content(cr, CAIRO_CONTENT_ALPHA);
+    cairo_reset_clip(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_surface(cr, p->s.mask->surface, 0, 0);
+    cairo_paint_with_alpha(cr, p->s.fill.alpha);
+    cairo_pattern_t *coverage = cairo_pop_group(cr);
+    cairo_mask(cr, coverage);
+    cairo_pattern_destroy(coverage);
+  } else {
+    cairo_paint_with_alpha(cr, p->s.fill.alpha);
+  }
+}
+
 static void nested(Painter *p, Node *s, Node *resources, int clip) {
   Canvas *canvas = p->canvas;
   Document *d = canvas->d;
@@ -1837,6 +1910,18 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
   }
   child->canvas = canvas;
   child->s = p->s;
+  child->gray = p->gray;
+  child->knockout = p->knockout;
+  child->backdrop = p->backdrop;
+  Node *group = clip ? raw_field(d, s, "Group") : NULL;
+  int isolated = 0;
+  if (group && !group_attributes(d, resolve(d, group), child, &isolated)) {
+    free(child);
+    return;
+  }
+  /* A mask's root form already has its own offscreen surface and BC. */
+  int root_mask = canvas->masking && canvas->mask_forms[canvas->masking - 1] == s;
+  int layer = group && !root_mask;
   child->resources = resources ? resources : p->resources;
   cairo_path_t *path = cairo_copy_path(cr);
   cairo_new_path(cr);
@@ -1849,6 +1934,19 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
     cairo_rectangle(cr, a[0], a[1], a[2] - a[0], a[3] - a[1]);
     cairo_clip(cr);
   }
+  if (layer) {
+    child->s.mask = NULL;
+    child->s.fill.alpha = child->s.stroke.alpha = 1;
+    child->backdrop = isolated ? NULL : cairo_get_group_target(cr);
+    cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+    cairo_reset_clip(cr);
+    if (!isolated) {
+      backdrop_source(cr, child->backdrop);
+      cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+      cairo_paint(cr);
+    }
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+  }
   canvas->depth++;
   commands(child, c);
   canvas->depth--;
@@ -1858,6 +1956,9 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
   }
   if (child->letters) {
     cairo_path_destroy(child->letters);
+  }
+  if (layer) {
+    composite_group(p, isolated);
   }
   free(child);
   cairo_restore(cr);
