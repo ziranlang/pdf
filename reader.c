@@ -285,8 +285,58 @@ static int gray_page(cairo_t *cr, const unsigned char *data, int w, int h) {
   return 1;
 }
 
+/* Soft-mask samples live in their own image coordinate system. Keep them
+ * separate so Cairo can filter opacity independently of the color plane. */
+static cairo_surface_t *soft_mask(Painter *p, Node *s, int w, int h, int n,
+                                  double *matte, int *matted) {
+  Document *d = p->canvas->d;
+  int width = whole(get(d, s, "Width"), 0), height = whole(get(d, s, "Height"), 0);
+  int bits = whole(get(d, s, "BitsPerComponent"), 0);
+  size_t size = image_size(width, height, 1, bits);
+  Node *background = get(d, s, "Matte"), *decode = get(d, s, "Decode");
+  double range[2] = {0, 1};
+  if (!size || (size_t)width * height > 16777216 ||
+      p->canvas->pixels + (size_t)width * height > 67108864 ||
+      !named(get(d, s, "Subtype"), "Image") ||
+      !named(get(d, s, "ColorSpace"), "DeviceGray") ||
+      image_flag(get(d, s, "ImageMask")) || (decode && !numbers(d, decode, range, 2))) {
+    return NULL;
+  }
+  if (background) {
+    if (width != w || height != h || background->count != n ||
+        !numbers(d, background, matte, n)) {
+      return NULL;
+    }
+    *matted = 1;
+  }
+  Cursor data = payload(d, s);
+  if (!data.p || size > (size_t)(data.end - data.p)) {
+    return NULL;
+  }
+  p->canvas->pixels += (size_t)width * height;
+  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, width, height);
+  if (cairo_surface_status(surface)) {
+    cairo_surface_destroy(surface);
+    return NULL;
+  }
+  int max = (1 << bits) - 1;
+  for (int y = 0; y < height; y++) {
+    const unsigned char *row = data.p + y * (size / height);
+    unsigned char *out = cairo_image_surface_get_data(surface) +
+                         y * cairo_image_surface_get_stride(surface);
+    for (int x = 0; x < width; x++) {
+      int bit = x * bits;
+      int sample = (row[bit / 8] >> (8 - bits - bit % 8)) & max;
+      double alpha = unit(range[0] + sample * (range[1] - range[0]) / max);
+      out[x] = (unsigned char)round(255 * alpha * (*matted ? 1 : p->s.fill.alpha));
+    }
+  }
+  cairo_surface_mark_dirty(surface);
+  return surface;
+}
+
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
-                  Node *mask, int stencil, int interpolate) {
+                  Node *mask, int stencil, int interpolate, Node *soft) {
   if (stencil && (bits != 1 || n != 1)) {
     return;
   }
@@ -299,9 +349,20 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   Document *d = p->canvas->d;
   double range[8] = {0, 1, 0, 1, 0, 1, 0, 1}, bounds[8];
   numbers(d, decode, range, 2 * n);
-  int masked = numbers(d, mask, bounds, 2 * n);
-  int gray = n == 1 && bits == 8 && !masked && range[0] == 0 && range[1] == 1;
-  if (gray && p->s.fill.alpha == 1 && gray_page(p->canvas->cr, data.p, w, h)) {
+  double matte[4];
+  int matted = 0;
+  cairo_surface_t *opacity = NULL;
+  if (soft && soft->kind != Null) {
+    opacity = soft_mask(p, soft, w, h, n, matte, &matted);
+    if (!opacity) {
+      return;
+    }
+  }
+  int masked = !opacity && numbers(d, mask, bounds, 2 * n);
+  int gray =
+      !matted && n == 1 && bits == 8 && !masked && range[0] == 0 && range[1] == 1;
+  if (!opacity && gray && p->s.fill.alpha == 1 &&
+      gray_page(p->canvas->cr, data.p, w, h)) {
     return;
   }
   uint32_t ink = 255;
@@ -312,6 +373,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   }
   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
   if (cairo_surface_status(surface)) {
+    if (opacity) {
+      cairo_surface_destroy(opacity);
+    }
     cairo_surface_destroy(surface);
     return;
   }
@@ -331,6 +395,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       }
       continue;
     }
+    unsigned char *alpha = matted ? cairo_image_surface_get_data(opacity) +
+                                        y * cairo_image_surface_get_stride(opacity)
+                                  : NULL;
     for (int x = 0; x < w; x++) {
       int hidden = masked;
       double samples[4];
@@ -340,6 +407,14 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
           hidden = 0;
         }
         samples[i] = range[2 * i] + s * (range[2 * i + 1] - range[2 * i]) / max;
+      }
+      if (alpha) {
+        /* Undo preblending in the source color space before conversion. */
+        double a = alpha[x] / 255.;
+        for (int i = 0; i < n; i++) {
+          samples[i] = a ? unit(matte[i] + (samples[i] - matte[i]) / a) : 0;
+        }
+        alpha[x] = (unsigned char)round(alpha[x] * p->s.fill.alpha);
       }
       Color c = {0};
       color(&c, samples, n);
@@ -357,7 +432,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   cairo_scale(cr, 1. / w, -1. / h);
   cairo_set_source_surface(cr, surface, 0, 0);
   cairo_pattern_t *pattern = cairo_get_source(cr);
-  if (interpolate) {
+  int smooth_mask = opacity && image_flag(get(d, soft, "Interpolate"));
+  if (interpolate || smooth_mask) {
     /* Clamp the filter at edge texels without painting outside the image.
      * Cairo save/restore does not preserve the current path. */
     cairo_path_t *path = cairo_copy_path(cr);
@@ -366,12 +442,29 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     cairo_clip(cr);
     cairo_append_path(cr, path);
     cairo_path_destroy(path);
+  }
+  if (interpolate) {
     cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD);
     cairo_pattern_set_filter(pattern, CAIRO_FILTER_BILINEAR);
   } else {
     cairo_pattern_set_filter(pattern, CAIRO_FILTER_NEAREST);
   }
-  cairo_paint_with_alpha(cr, p->s.fill.alpha);
+  if (opacity) {
+    cairo_surface_mark_dirty(opacity);
+    cairo_pattern_t *coverage = cairo_pattern_create_for_surface(opacity);
+    cairo_matrix_t scale;
+    cairo_matrix_init_scale(&scale, (double)cairo_image_surface_get_width(opacity) / w,
+                            (double)cairo_image_surface_get_height(opacity) / h);
+    cairo_pattern_set_matrix(coverage, &scale);
+    cairo_pattern_set_extend(coverage, CAIRO_EXTEND_PAD);
+    cairo_pattern_set_filter(coverage, smooth_mask ? CAIRO_FILTER_BILINEAR
+                                                   : CAIRO_FILTER_NEAREST);
+    cairo_mask(cr, coverage);
+    cairo_pattern_destroy(coverage);
+    cairo_surface_destroy(opacity);
+  } else {
+    cairo_paint_with_alpha(cr, p->s.fill.alpha);
+  }
   cairo_restore(cr);
   cairo_surface_destroy(surface);
 }
@@ -398,7 +491,7 @@ static void inline_image(Painter *p, Cursor *c) {
       if (!accept(c, "EI")) {
         break;
       }
-      image(p, data, w, h, n, bits, decode, NULL, stencil, interpolate);
+      image(p, data, w, h, n, bits, decode, NULL, stencil, interpolate, NULL);
       return;
     }
     Node *key = parse(d, c, 0, 1), *v = parse(d, c, 0, 1);
@@ -483,7 +576,8 @@ static void xobject(Painter *p, Node *s) {
     image(p, payload(d, s), whole(get(d, s, "Width"), 0), whole(get(d, s, "Height"), 0),
           components(get(d, s, "ColorSpace")),
           whole(get(d, s, "BitsPerComponent"), stencil ? 1 : 8), get(d, s, "Decode"),
-          get(d, s, "Mask"), stencil, image_flag(get(d, s, "Interpolate")));
+          get(d, s, "Mask"), stencil, image_flag(get(d, s, "Interpolate")),
+          get(d, s, "SMask"));
   }
 }
 
