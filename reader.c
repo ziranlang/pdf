@@ -13,6 +13,11 @@ static void clear_article(PdfArticle *article) {
 }
 
 void pdf_page_clear(PdfPage *page) {
+  free(page->presentation.window_title);
+  for (size_t i = 0; i < page->open_action_count; i++) {
+    clear_link(page->open_actions + i);
+  }
+  free(page->open_actions);
   for (size_t i = 0; i < page->article_count; i++) {
     clear_article(page->articles + i);
   }
@@ -155,6 +160,134 @@ static int page_box(Document *d, Node *value, const double *defaults, double *ou
     out[i + 2] = fmax(rect[i], rect[i + 2]);
   }
   return 1;
+}
+
+/* A null preference is absent. A dangling reference is an incomplete hint. */
+static Node *presentation_field(Document *d, Node *owner, const char *key,
+                                PdfPresentation *p) {
+  Node *raw = raw_field(d, owner, key);
+  Node *value = resolve(d, raw);
+  if (raw && !value) {
+    p->complete = 0;
+  }
+  return value && value->kind != Null ? value : NULL;
+}
+
+static int presentation_choice(Document *d, Node *owner, const char *key,
+                               const char *const options[], PdfPresentation *p) {
+  Node *value = presentation_field(d, owner, key, p);
+  if (value) {
+    for (int i = 0; options[i]; i++) {
+      if (named(value, options[i])) {
+        return i;
+      }
+    }
+    p->complete = 0;
+  }
+  return 0;
+}
+
+/* Resolve a spread for this page without changing the requested raster. Odd
+ * (one-based) pages occupy the declared side. Binding determines its neighbor. */
+static void pdf_presentation(Document *d, Node *catalog, PdfPage *page, int requested) {
+  static const char *const layouts[] = {
+      "SinglePage",   "OneColumn", "TwoColumnLeft", "TwoColumnRight", "TwoPageLeft",
+      "TwoPageRight", NULL};
+  static const char *const modes[] = {"UseNone", "UseOutlines",    "UseThumbs",
+                                      "UseOC",   "UseAttachments", "FullScreen",
+                                      NULL};
+  static const char *const directions[] = {"L2R", "R2L", NULL};
+  PdfPresentation *p = &page->presentation;
+  p->complete = 1;
+  Node *prefs = presentation_field(d, catalog, "ViewerPreferences", p);
+  if (prefs && prefs->kind != Dict) {
+    p->complete = 0;
+    prefs = NULL;
+  }
+  int layout = presentation_choice(d, catalog, "PageLayout", layouts, p);
+  p->layout = layouts[layout];
+  p->mode = modes[presentation_choice(d, catalog, "PageMode", modes, p)];
+  p->window_mode = p->mode;
+  if (!strcmp(p->mode, "FullScreen")) {
+    int mode = presentation_choice(d, prefs, "NonFullScreenPageMode", modes, p);
+    if (!strcmp(modes[mode], "FullScreen")) {
+      p->complete = 0;
+      mode = 0;
+    }
+    p->window_mode = modes[mode];
+  }
+  p->right_to_left = presentation_choice(d, prefs, "Direction", directions, p);
+  p->side = "single";
+  p->facing_page = -1;
+  if (layout >= 2) {
+    int right = (layout & 1) ^ (requested & 1);
+    p->side = right ? "right" : "left";
+    int facing = requested + (right == p->right_to_left ? 1 : -1);
+    if (facing >= 0 && facing < page->count) {
+      p->facing_page = facing;
+    }
+  }
+  static const char *const boxes[] = {"CropBox", "MediaBox", "BleedBox",
+                                      "TrimBox", "ArtBox",   NULL};
+  const double *rects[] = {page->crop_box, page->media_box, page->bleed_box,
+                           page->trim_box, page->art_box};
+  const char *keys[] = {"ViewArea", "ViewClip", "PrintArea", "PrintClip"};
+  double *out[] = {p->view_area, p->view_clip, p->print_area, p->print_clip};
+  for (int i = 0; i < 4; i++) {
+    int box = prefs ? presentation_choice(d, prefs, keys[i], boxes, p) : 0;
+    memcpy(out[i], rects[box], sizeof p->view_area);
+  }
+  if (!prefs) {
+    return;
+  }
+  const char *flags[] = {"HideToolbar", "HideMenubar",  "HideWindowUI",
+                         "FitWindow",   "CenterWindow", "DisplayDocTitle"};
+  int *results[] = {&p->hide_toolbar, &p->hide_menubar,  &p->hide_window_ui,
+                    &p->fit_window,   &p->center_window, &p->display_doc_title};
+  for (size_t i = 0; i < sizeof flags / sizeof *flags; i++) {
+    Node *flag = presentation_field(d, prefs, flags[i], p);
+    if (flag && flag->kind != Boolean) {
+      p->complete = 0;
+    } else {
+      *results[i] = flag && flag->number;
+    }
+  }
+  if (p->display_doc_title) {
+    Node *info = presentation_field(d, d->trailer, "Info", p);
+    if (info && info->kind != Dict) {
+      p->complete = 0;
+      return;
+    }
+    Node *title = presentation_field(d, info, "Title", p);
+    if (title && !(p->window_title = decode_text(title))) {
+      p->complete = 0;
+    }
+  }
+}
+
+/* Catalog OpenAction is a destination array or an action dictionary. Its
+ * starting page is the first page, independent of the caller's current page. */
+static void pdf_open_actions(Document *d, Node *catalog, PdfPage *page) {
+  page->open_actions_complete = 1;
+  Node *raw = raw_field(d, catalog, "OpenAction");
+  if (!raw || raw->kind == Null) {
+    return;
+  }
+  Node *value = resolve(d, raw);
+  if (value && value->kind == Null) {
+    return;
+  }
+  LinkReader r = {.d = d,
+                  .catalog = catalog,
+                  .page = page,
+                  .annotation = -1,
+                  .remaining = 1048576,
+                  .items = &page->open_actions,
+                  .length = &page->open_action_count};
+  page->open_actions_complete =
+      value && (value->kind == Array || value->kind == Dict) &&
+      link_sequence(&r, value->kind == Dict ? value : NULL,
+                    value->kind == Array ? value : NULL, -1, 0);
 }
 
 /* Beads form a circular doubly linked list. Publish a thread only after
@@ -3275,6 +3408,8 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   Canvas canvas = {.d = d, .cr = cr, .view = view, .page = info.page};
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, catalog, info.page, notes, page, requested);
+  pdf_presentation(d, catalog, page, requested);
+  pdf_open_actions(d, catalog, page);
   pdf_outlines(d, catalog, page, requested);
   pdf_articles(d, catalog, info.page, page, requested);
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);

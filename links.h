@@ -10,6 +10,10 @@ typedef struct {
 } PageOffset;
 
 typedef struct {
+  Node *child, *low, *high, *next;
+} DestinationRange;
+
+typedef struct {
   Document *d;
   Node *catalog, *path[32];
   PdfPage *page;
@@ -25,6 +29,9 @@ typedef struct {
   size_t capacity, remaining, target_steps, total;
   Node *name_leaf, **name_pairs;
   int indexed_names;
+  Node *range_kids;
+  DestinationRange *ranges;
+  int range_count;
   int current, annotation;
   const char *highlight, *trigger;
 } LinkReader;
@@ -219,8 +226,45 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
     if (!kids || kids->kind != Array || kids->count > 4096) {
       return NULL;
     }
+    /* Index the disjoint prefix already visited in a wide Kids array. Never
+     * inspect later children to answer a hit in that prefix. */
+    if (!r->range_kids && kids->count >= 16 && r->total) {
+      r->ranges = reserve(d, kids->count * sizeof *r->ranges);
+      if (!r->ranges) {
+        return NULL;
+      }
+      r->range_kids = kids;
+    }
+    int cache = r->range_kids == kids;
+    Node *it = kids->first;
+    if (cache && r->range_count) {
+      int low = 0, high = r->range_count;
+      while (low < high) {
+        int mid = low + (high - low) / 2;
+        DestinationRange *range = r->ranges + mid;
+        if ((d->work += 1 + 2 * key->len) > 5000000) {
+          d->error = 1;
+          return NULL;
+        }
+        if (compare_key(range->high, key) < 0) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+      if (low < r->range_count) {
+        DestinationRange *range = r->ranges + low;
+        if (compare_key(range->low, key) <= 0) {
+          tree = range->child;
+          continue;
+        }
+        /* Overlapping or unordered children beyond the prefix can still
+         * contain a key in a gap. Check them in the original order. */
+      }
+      it = r->ranges[r->range_count - 1].next;
+    }
     tree = NULL;
-    for (Node *it = kids->first; it; it = it->next) {
+    for (; it; it = it->next) {
       Node *child = resolve(d, it), *limits = get(d, child, "Limits");
       Node *low = at(d, limits, 0), *high = at(d, limits, 1);
       if (!low || !high || low->kind != String || high->kind != String ||
@@ -230,6 +274,15 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
       if ((d->work += 1 + 2 * key->len) > 5000000) {
         d->error = 1;
         return NULL;
+      }
+      if (cache) {
+        if (low->len > 4096 || high->len > 4096 || compare_key(low, high) > 0 ||
+            (r->range_count &&
+             compare_key(r->ranges[r->range_count - 1].high, low) >= 0)) {
+          cache = 0;
+        } else {
+          r->ranges[r->range_count++] = (DestinationRange){child, low, high, it->next};
+        }
       }
       if (compare_key(low, key) <= 0 && compare_key(high, key) >= 0) {
         tree = child;

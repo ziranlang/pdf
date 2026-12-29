@@ -242,6 +242,22 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Opening a document
+
+`presentation` reports the requested page’s layout and side. `facingPage`
+is the zero-based neighbor in binding order, or −1 for an unpaired page.
+The default layout is `SinglePage` with left-to-right binding. `windowMode`
+uses `NonFullScreenPageMode` when the document opens in full screen.
+`windowTitle` contains the decoded document information title when
+`DisplayDocTitle` is enabled and a title exists. Otherwise it is null.
+The view and print rectangles use the selected page boxes and default to
+`CropBox`. Invalid preferences set `presentation.complete` to false.
+
+`openActions` lists the opening destination or navigation sequence starting
+from page zero. Unsupported or broken actions clear `openActionsComplete`.
+The reader leaves the requested raster unchanged. It never executes actions,
+changes host windows or sends pages to a printer.
+
 ### Article reading order
 
 `articles` lists article threads in catalog order. Each article has a title,

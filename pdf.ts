@@ -405,7 +405,42 @@ export interface PdfArticle {
   beads: PdfBead[];
 }
 
+export type PdfWindowMode =
+  "UseNone" | "UseOutlines" | "UseThumbs" | "UseOC" | "UseAttachments";
+
+/** Passive document preferences resolved for the requested page. */
+export interface PdfPresentation {
+  layout:
+    | "SinglePage"
+    | "OneColumn"
+    | "TwoColumnLeft"
+    | "TwoColumnRight"
+    | "TwoPageLeft"
+    | "TwoPageRight";
+  mode: PdfWindowMode | "FullScreen";
+  windowMode: PdfWindowMode;
+  rightToLeft: boolean;
+  side: "single" | "left" | "right";
+  /** Zero-based opposite page or -1 for an unpaired page. */
+  facingPage: number;
+  hideToolbar: boolean;
+  hideMenubar: boolean;
+  hideWindowUI: boolean;
+  fitWindow: boolean;
+  centerWindow: boolean;
+  displayDocTitle: boolean;
+  windowTitle: string | null;
+  viewArea: number[];
+  viewClip: number[];
+  printArea: number[];
+  printClip: number[];
+  complete: boolean;
+}
+
 export interface PdfPage {
+  presentation: PdfPresentation;
+  openActions: PdfNavigation[];
+  openActionsComplete: boolean;
   articles: PdfArticle[];
   articlesComplete: boolean;
   outlines: PdfOutline[];

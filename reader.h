@@ -120,6 +120,18 @@ typedef struct {
 } PdfArticle;
 
 typedef struct {
+  const char *layout, *mode, *window_mode, *side;
+  int right_to_left, facing_page, hide_toolbar, hide_menubar, hide_window_ui;
+  int fit_window, center_window, display_doc_title, complete;
+  char *window_title;
+  double view_area[4], view_clip[4], print_area[4], print_clip[4];
+} PdfPresentation;
+
+typedef struct {
+  PdfPresentation presentation;
+  PdfLink *open_actions;
+  size_t open_action_count;
+  int open_actions_complete;
   PdfArticle *articles;
   size_t article_count;
   int articles_complete;

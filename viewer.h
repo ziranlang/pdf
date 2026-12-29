@@ -389,6 +389,37 @@ static ZxValue box_values(ZxRuntime *r, const double *box) {
   return zx_array(r, values, 4);
 }
 
+static ZxValue presentation_values(ZxRuntime *r, const PdfPresentation *p) {
+  ZxValue keys[] = {zx_utf8(r, "layout"),       zx_utf8(r, "mode"),
+                    zx_utf8(r, "windowMode"),   zx_utf8(r, "rightToLeft"),
+                    zx_utf8(r, "side"),         zx_utf8(r, "facingPage"),
+                    zx_utf8(r, "hideToolbar"),  zx_utf8(r, "hideMenubar"),
+                    zx_utf8(r, "hideWindowUI"), zx_utf8(r, "fitWindow"),
+                    zx_utf8(r, "centerWindow"), zx_utf8(r, "displayDocTitle"),
+                    zx_utf8(r, "windowTitle"),  zx_utf8(r, "viewArea"),
+                    zx_utf8(r, "viewClip"),     zx_utf8(r, "printArea"),
+                    zx_utf8(r, "printClip"),    zx_utf8(r, "complete")};
+  ZxValue values[] = {zx_utf8(r, p->layout),
+                      zx_utf8(r, p->mode),
+                      zx_utf8(r, p->window_mode),
+                      zx_boolean(p->right_to_left),
+                      zx_utf8(r, p->side),
+                      zx_number(p->facing_page),
+                      zx_boolean(p->hide_toolbar),
+                      zx_boolean(p->hide_menubar),
+                      zx_boolean(p->hide_window_ui),
+                      zx_boolean(p->fit_window),
+                      zx_boolean(p->center_window),
+                      zx_boolean(p->display_doc_title),
+                      p->window_title ? zx_utf8(r, p->window_title) : zx_null(),
+                      box_values(r, p->view_area),
+                      box_values(r, p->view_clip),
+                      box_values(r, p->print_area),
+                      box_values(r, p->print_clip),
+                      zx_boolean(p->complete)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
 static ZxValue article_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue articles = zx_array(r, NULL, 0);
   if (!page->article_count) {
@@ -660,7 +691,10 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "outlines"),
                     zx_utf8(r, "outlinesComplete"),
                     zx_utf8(r, "articles"),
-                    zx_utf8(r, "articlesComplete")};
+                    zx_utf8(r, "articlesComplete"),
+                    zx_utf8(r, "presentation"),
+                    zx_utf8(r, "openActions"),
+                    zx_utf8(r, "openActionsComplete")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -690,7 +724,10 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       outline_values(r, &page),
                       zx_boolean(page.outlines_complete),
                       article_values(r, &page),
-                      zx_boolean(page.articles_complete)};
+                      zx_boolean(page.articles_complete),
+                      presentation_values(r, &page.presentation),
+                      link_values(r, page.open_actions, page.open_action_count),
+                      zx_boolean(page.open_actions_complete)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);
