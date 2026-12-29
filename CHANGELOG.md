@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read page and document output conditions and embedded ICC profile headers.
 - Read map boundaries, geographic control points and projected coordinates in PDF viewports.
 - Read print settings and page guides, and resolve links across more destination lists.
 - Read calibrated drawing viewports and units, and speed up links in very large destination lists.

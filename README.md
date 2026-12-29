@@ -115,7 +115,7 @@ The shared stream decoder uses zlib for Flate and indexes previously decoded
 phrases for PDF LZW with both EarlyChange settings. Decoding is limited to
 16 filters and 32 MiB per stage. The C99 reader uses libm for these transforms. Little CMS is used
 only to regenerate independent reference swatches. Nonzero BlackPoint,
-ICC profiles and rendering-intent mapping are unsupported. Cairo A8 surfaces handle one-bit explicit
+ICC color transforms and rendering-intent mapping are unsupported. Cairo A8 surfaces handle one-bit explicit
 image masks and separate DeviceGray soft masks (1, 2, 4 or 8 bits), preserving
 independent mask dimensions and interpolation without a new dependency. Complex
 PDFs can have missing marks or inaccurate text. Embedded TrueType and CID
@@ -241,6 +241,24 @@ describe the annotation dictionary independently of its appearance stream.
 No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
+
+### Output intents
+
+`page.outputIntents` preserves the order of the requested page’s output intents.
+`pageOutputIntents` identifies an explicit page array, including an empty one.
+When the page omits the array, the reader uses the catalog. A dangling page
+reference leaves the result incomplete without substituting catalog entries.
+
+Each entry identifies its output condition and any embedded ICC profile.
+The reader checks the header signature, size and component count, and reports
+class, version, device space, component ranges and stream identity. Encoded and
+decoded byte counts are separate from the optional `declaredLength` hint.
+Profile inspection does not validate every tag or change the page raster.
+
+`outputIntentsComplete` is false for malformed entries, unsupported external
+profiles, non-device alternates, mixing hints, spectral data, or more than 64
+intents or 1 MiB of intent text. A bad profile leaves its condition available.
+The reader opens no external files or URLs.
 
 ### Drawing measurements
 

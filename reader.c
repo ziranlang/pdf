@@ -37,7 +37,18 @@ static void clear_viewport(PdfViewport *v) {
   }
 }
 
+static void clear_output_intent(PdfOutputIntent *intent) {
+  free(intent->identifier);
+  free(intent->condition);
+  free(intent->registry);
+  free(intent->info);
+}
+
 void pdf_page_clear(PdfPage *page) {
+  for (size_t i = 0; i < page->output_intent_count; i++) {
+    clear_output_intent(page->output_intents + i);
+  }
+  free(page->output_intents);
   free(page->presentation.print_ranges.values);
   for (size_t i = 0; i < page->presentation.guide_count; i++) {
     free(page->presentation.guides[i].dashes.values);
@@ -303,7 +314,7 @@ typedef struct {
   size_t bytes, formats, coordinates;
 } MeasureBudget;
 
-static int measure_type(Document *d, Node *obj, const char *type) {
+static int dictionary_type(Document *d, Node *obj, const char *type) {
   if (!obj || obj->kind != Dict) {
     return 0;
   }
@@ -312,9 +323,162 @@ static int measure_type(Document *d, Node *obj, const char *type) {
   return ok && (!value || named(value, type));
 }
 
+/* Inspect the embedded ICC header without installing a transform or opening
+ * external files. The PDF component count must agree with the ICC signature. */
+static int output_profile(Document *d, Node *stream, PdfOutputProfile *profile) {
+  if (stream->kind != Stream || !stream->id) {
+    return 0;
+  }
+  int ok = 1;
+  if (optional_field(d, stream, "F", &ok)) {
+    return 0;
+  }
+  int n = whole(get(d, stream, "N"), 0);
+  if (n != 1 && n != 3 && n != 4) {
+    return 0;
+  }
+  const char *device = n == 1 ? "DeviceGray" : n == 3 ? "DeviceRGB" : "DeviceCMYK";
+  Node *alt = optional_field(d, stream, "Alternate", &ok),
+       *range = optional_field(d, stream, "Range", &ok),
+       *dl = optional_field(d, stream, "DL", &ok);
+  if (!ok || (alt && !named(alt, device))) {
+    return 0;
+  }
+  profile->declared_length = dl ? whole(dl, -1) : -1;
+  if (dl && profile->declared_length < 0) {
+    return 0;
+  }
+  if (range && (range->count != 2 * n || !numbers(d, range, profile->range, 2 * n))) {
+    return 0;
+  }
+  for (int i = 0; i < 2 * n; i += 2) {
+    if (!range) {
+      profile->range[i + 1] = 1;
+    }
+    if (profile->range[i] > profile->range[i + 1]) {
+      return 0;
+    }
+  }
+  /* A dangling filter reference must not turn encoded bytes into a raw profile. */
+  optional_field(d, stream, "Filter", &ok);
+  optional_field(d, stream, "DecodeParms", &ok);
+  if (!ok) {
+    return 0;
+  }
+  Cursor icc = payload(d, stream);
+  const unsigned char *h = icc.p;
+  if (!h || icc.end - h < 132 || memcmp(h + 36, "acsp", 4)) {
+    return 0;
+  }
+  uint32_t length = ((uint32_t)h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
+  if (length != (size_t)(icc.end - h) || memcmp(h + 16,
+                                                n == 1   ? "GRAY"
+                                                : n == 3 ? "RGB "
+                                                         : "CMYK",
+                                                4)) {
+    return 0;
+  }
+  for (int i = 12; i < 16; i++) {
+    if (h[i] < 32 || h[i] > 126) {
+      return 0;
+    }
+  }
+  memcpy(profile->device_class, h + 12, 4);
+  snprintf(profile->version, sizeof profile->version, "%u.%u.%u", (unsigned)h[8],
+           (unsigned)h[9] >> 4, (unsigned)h[9] & 15);
+  profile->number = stream->id;
+  profile->generation = stream->gen;
+  profile->components = n;
+  profile->space = n == 1 ? "GRAY" : n == 3 ? "RGB" : "CMYK";
+  profile->alternate = device;
+  profile->encoded_length = stream->bytes.end - stream->bytes.p;
+  profile->decoded_length = length;
+  return 1;
+}
+
+static int output_intent(Document *d, Node *dict, PdfOutputIntent *out, size_t *bytes,
+                         PdfPage *page, Node **profiles) {
+  int *complete = &page->output_intents_complete;
+  if (!dictionary_type(d, dict, "OutputIntent")) {
+    return 0;
+  }
+  Node *sub = get(d, dict, "S");
+  out->subtype = named(sub, "GTS_PDFX")    ? "GTS_PDFX"
+                 : named(sub, "GTS_PDFA1") ? "GTS_PDFA1"
+                 : named(sub, "ISO_PDFE1") ? "ISO_PDFE1"
+                                           : NULL;
+  if (!out->subtype) {
+    return 0;
+  }
+  out->identifier =
+      metadata_text(get(d, dict, "OutputConditionIdentifier"), bytes, complete);
+  if (!out->identifier) {
+    return 0;
+  }
+  out->condition = metadata_text(optional_field(d, dict, "OutputCondition", complete),
+                                 bytes, complete);
+  out->registry =
+      metadata_text(optional_field(d, dict, "RegistryName", complete), bytes, complete);
+  out->info = metadata_text(optional_field(d, dict, "Info", complete), bytes, complete);
+  Node *stream = optional_field(d, dict, "DestOutputProfile", complete);
+  /* Multiple intents may share a stream. Remember failed decodes too. */
+  size_t index = page->output_intent_count;
+  profiles[index] = stream;
+  if (stream) {
+    size_t i = 0;
+    while (i < index && profiles[i] != stream) {
+      i++;
+    }
+    if (i < index) {
+      out->profile = page->output_intents[i].profile;
+    } else if (!output_profile(d, stream, &out->profile)) {
+      *complete = 0;
+    }
+  }
+  if (optional_field(d, dict, "DestOutputProfileRef", complete) ||
+      optional_field(d, dict, "MixingHints", complete) ||
+      optional_field(d, dict, "SpectralData", complete)) {
+    *complete = 0;
+  }
+  return 1;
+}
+
+static void page_output_intents(Document *d, Node *catalog, Node *leaf, PdfPage *page) {
+  int *complete = &page->output_intents_complete;
+  *complete = 1;
+  Node *list = optional_field(d, leaf, "OutputIntents", complete);
+  if (!*complete) {
+    return;
+  }
+  page->page_output_intents = list != NULL;
+  if (!list) {
+    list = optional_field(d, catalog, "OutputIntents", complete);
+  }
+  if (!list) {
+    return;
+  }
+  if (list->kind != Array || list->count > 64 ||
+      (list->count &&
+       !(page->output_intents = calloc(list->count, sizeof(PdfOutputIntent))))) {
+    *complete = 0;
+    return;
+  }
+  size_t bytes = 1048576;
+  Node *profiles[64];
+  for (Node *it = list->first; it; it = it->next) {
+    PdfOutputIntent intent = {0};
+    if (output_intent(d, resolve(d, it), &intent, &bytes, page, profiles)) {
+      page->output_intents[page->output_intent_count++] = intent;
+    } else {
+      clear_output_intent(&intent);
+      *complete = 0;
+    }
+  }
+}
+
 static int number_format(Document *d, Node *obj, PdfNumberFormat *f,
                          MeasureBudget *budget) {
-  if (!measure_type(d, obj, "NumberFormat")) {
+  if (!dictionary_type(d, obj, "NumberFormat")) {
     return 0;
   }
   int ok = 1;
@@ -462,7 +626,7 @@ static int geospatial_measure(Document *d, Node *m, PdfViewport *v,
 
 static int read_viewport(Document *d, Node *obj, PdfViewport *v,
                          MeasureBudget *budget) {
-  if (!measure_type(d, obj, "Viewport") ||
+  if (!dictionary_type(d, obj, "Viewport") ||
       !page_box(d, get(d, obj, "BBox"), NULL, v->box)) {
     return 0;
   }
@@ -472,7 +636,7 @@ static int read_viewport(Document *d, Node *obj, PdfViewport *v,
   if (!m) {
     return ok;
   }
-  if (!measure_type(d, m, "Measure")) {
+  if (!dictionary_type(d, m, "Measure")) {
     return 0;
   }
   Node *sub = optional_field(d, m, "Subtype", &ok);
@@ -4082,6 +4246,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   pdf_presentation(d, catalog, page, requested);
   box_guides(d, info.page, page);
   page_transition(d, info.page, &page->presentation);
+  page_output_intents(d, catalog, info.page, page);
   page_viewports(d, info.page, page);
   page_metadata(d, catalog, info.page, page);
   pdf_open_actions(d, catalog, page);

@@ -585,6 +585,57 @@ static ZxValue viewport_values(ZxRuntime *r, const PdfPage *page) {
   return list;
 }
 
+static ZxValue output_profile_values(ZxRuntime *r, const PdfOutputProfile *p) {
+  if (!p->number) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "objectNumber"),  zx_utf8(r, "generation"),
+                    zx_utf8(r, "components"),    zx_utf8(r, "colorSpace"),
+                    zx_utf8(r, "deviceClass"),   zx_utf8(r, "version"),
+                    zx_utf8(r, "alternate"),     zx_utf8(r, "range"),
+                    zx_utf8(r, "encodedLength"), zx_utf8(r, "decodedLength"),
+                    zx_utf8(r, "declaredLength")};
+  ZxValue ranges[8];
+  for (int i = 0; i < 2 * p->components; i++) {
+    ranges[i] = zx_number(p->range[i]);
+  }
+  ZxValue values[] = {zx_number(p->number),
+                      zx_number(p->generation),
+                      zx_number(p->components),
+                      zx_utf8(r, p->space),
+                      zx_utf8(r, p->device_class),
+                      zx_utf8(r, p->version),
+                      zx_utf8(r, p->alternate),
+                      zx_array(r, ranges, 2 * p->components),
+                      zx_number(p->encoded_length),
+                      zx_number(p->decoded_length),
+                      p->declared_length < 0 ? zx_null()
+                                             : zx_number(p->declared_length)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
+static ZxValue output_intent_values(ZxRuntime *r, const PdfPage *page) {
+  ZxValue result = zx_array(r, NULL, 0);
+  if (!page->output_intent_count) {
+    return result;
+  }
+  ZxValue keys[] = {zx_utf8(r, "subtype"),   zx_utf8(r, "identifier"),
+                    zx_utf8(r, "condition"), zx_utf8(r, "registry"),
+                    zx_utf8(r, "info"),      zx_utf8(r, "profile")};
+  for (size_t i = 0; i < page->output_intent_count; i++) {
+    const PdfOutputIntent *o = page->output_intents + i;
+    ZxValue values[] = {zx_utf8(r, o->subtype),
+                        zx_utf8(r, o->identifier),
+                        o->condition ? zx_utf8(r, o->condition) : zx_null(),
+                        o->registry ? zx_utf8(r, o->registry) : zx_null(),
+                        o->info ? zx_utf8(r, o->info) : zx_null(),
+                        output_profile_values(r, &o->profile)};
+    zx_set(r, result, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return result;
+}
+
 static ZxValue metadata_values(ZxRuntime *r, const PdfMetadata *m) {
   ZxValue keys[] = {
       zx_utf8(r, "title"),         zx_utf8(r, "author"),       zx_utf8(r, "subject"),
@@ -953,6 +1004,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "articlesComplete"),
                     zx_utf8(r, "viewports"),
                     zx_utf8(r, "viewportsComplete"),
+                    zx_utf8(r, "outputIntents"),
+                    zx_utf8(r, "outputIntentsComplete"),
+                    zx_utf8(r, "pageOutputIntents"),
                     zx_utf8(r, "metadata"),
                     zx_utf8(r, "presentation"),
                     zx_utf8(r, "openActions"),
@@ -990,6 +1044,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       zx_boolean(page.articles_complete),
                       viewport_values(r, &page),
                       zx_boolean(page.viewports_complete),
+                      output_intent_values(r, &page),
+                      zx_boolean(page.output_intents_complete),
+                      zx_boolean(page.page_output_intents),
                       metadata_values(r, &page.metadata),
                       presentation_values(r, &page.presentation),
                       link_values(r, page.open_actions, page.open_action_count),

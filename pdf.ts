@@ -614,7 +614,34 @@ export interface PdfViewport {
   measure: PdfMeasure | null;
 }
 
+export interface PdfOutputProfile {
+  objectNumber: number;
+  generation: number;
+  components: number;
+  colorSpace: "GRAY" | "RGB" | "CMYK";
+  deviceClass: string;
+  version: string;
+  alternate: string;
+  range: number[];
+  encodedLength: number;
+  decodedLength: number;
+  declaredLength: number | null;
+}
+
+export interface PdfOutputIntent {
+  subtype: "GTS_PDFX" | "GTS_PDFA1" | "ISO_PDFE1";
+  identifier: string;
+  condition: string | null;
+  registry: string | null;
+  info: string | null;
+  profile: PdfOutputProfile | null;
+}
+
 export interface PdfPage {
+  outputIntents: PdfOutputIntent[];
+  outputIntentsComplete: boolean;
+  /** True when the page supplies its own output intent array. */
+  pageOutputIntents: boolean;
   viewports: PdfViewport[];
   viewportsComplete: boolean;
   collection: PdfCollection | null;

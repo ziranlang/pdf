@@ -218,6 +218,22 @@ typedef struct {
 } PdfViewport;
 
 typedef struct {
+  int number, generation, components, encoded_length, decoded_length, declared_length;
+  const char *space, *alternate;
+  char version[16], device_class[5];
+  double range[8];
+} PdfOutputProfile;
+
+typedef struct {
+  const char *subtype;
+  char *identifier, *condition, *registry, *info;
+  PdfOutputProfile profile;
+} PdfOutputIntent;
+
+typedef struct {
+  PdfOutputIntent *output_intents;
+  size_t output_intent_count;
+  int output_intents_complete, page_output_intents;
   PdfViewport *viewports;
   size_t viewport_count;
   int viewports_complete;
