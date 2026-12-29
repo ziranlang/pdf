@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Respect PDF gradient bounds, domain direction and independent endpoint extensions.
 - Open linearized PDFs whose first cross-reference section points forward to the main table.
 - Read PDF objects, annotations, text, page dimensions, indexed, calibrated, Lab and Separation spot colors, stencils, masked and interpolated images on Linux, Android and web.
 - Ruled sections can hold filled and rounded panels, pictures, filled paths and

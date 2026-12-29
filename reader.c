@@ -84,13 +84,13 @@ typedef struct {
   int channels, clipped;
   double domain[2], range[8], power;
   Affine output[4];
-} Tint;
+} PdfFunction;
 
 typedef struct {
   const unsigned char *bytes;
   int high, channels;
   Calibration *cal;
-  Tint *tint;
+  PdfFunction *tint;
   int nonmarking;
 } Palette;
 
@@ -282,7 +282,7 @@ static void calibrated_color(Color *c, const Calibration *cal, double *v, int n)
 /* Compile the straight-line affine subset of calculator functions once.
  * Each stack entry represents offset + slope * tint. Reject operations
  * outside this subset, including products of two varying quantities. */
-static int calculator(Document *d, Node *fn, Tint *t) {
+static int calculator(Document *d, Node *fn, PdfFunction *t) {
   Cursor c = payload(d, fn);
   if (!c.p) {
     return 0;
@@ -358,6 +358,50 @@ static int calculator(Document *d, Node *fn, Tint *t) {
   return 0;
 }
 
+static PdfFunction *read_function(Document *d, Node *fn, int n) {
+  int kind = whole(get(d, fn, "FunctionType"), -1);
+  if (!n || (kind != 2 && kind != 4)) {
+    return NULL;
+  }
+  PdfFunction *t = reserve(d, sizeof *t);
+  if (!t || !exact_numbers(d, get(d, fn, "Domain"), t->domain, 2) ||
+      t->domain[0] > t->domain[1]) {
+    return NULL;
+  }
+  t->channels = n;
+  Node *range = get(d, fn, "Range");
+  if (range || kind == 4) {
+    if (!exact_numbers(d, range, t->range, 2 * n)) {
+      return NULL;
+    }
+    for (int i = 0; i < n; i++) {
+      if (t->range[2 * i] > t->range[2 * i + 1]) {
+        return NULL;
+      }
+    }
+    t->clipped = 1;
+  }
+  if (kind == 4) {
+    t->power = 1;
+    if (!calculator(d, fn, t)) {
+      return NULL;
+    }
+  } else {
+    double start[4] = {0}, end[4] = {1};
+    Node *a = get(d, fn, "C0"), *b = get(d, fn, "C1"), *power = get(d, fn, "N");
+    if (!numeric(power) || (power->number < 0 && t->domain[0] <= 0) ||
+        t->domain[0] < 0 || ((a || n != 1) && !exact_numbers(d, a, start, n)) ||
+        ((b || n != 1) && !exact_numbers(d, b, end, n))) {
+      return NULL;
+    }
+    t->power = power->number;
+    for (int i = 0; i < n; i++) {
+      t->output[i] = (Affine){start[i], end[i] - start[i]};
+    }
+  }
+  return t;
+}
+
 static int separation(Document *d, Node *space, Palette *palette) {
   Node *name = at(d, space, 1), *base = at(d, space, 2), *fn = at(d, space, 3);
   if (!name || name->kind != Name) {
@@ -370,53 +414,17 @@ static int separation(Document *d, Node *space, Palette *palette) {
   Palette alt = {0};
   int n = base && base->kind == Array && base->count == 2 ? calibration(d, base, &alt)
                                                           : device_channels(d, base);
-  int kind = whole(get(d, fn, "FunctionType"), -1);
-  if (!n || (kind != 2 && kind != 4)) {
-    return 0;
-  }
-  Tint *t = reserve(d, sizeof *t);
-  if (!t || !exact_numbers(d, get(d, fn, "Domain"), t->domain, 2) ||
-      t->domain[0] > t->domain[1]) {
+  PdfFunction *t = n ? read_function(d, fn, n) : NULL;
+  if (!t) {
     return 0;
   }
   t->cal = alt.cal;
-  t->channels = n;
-  Node *range = get(d, fn, "Range");
-  if (range || kind == 4) {
-    if (!exact_numbers(d, range, t->range, 2 * n)) {
-      return 0;
-    }
-    for (int i = 0; i < n; i++) {
-      if (t->range[2 * i] > t->range[2 * i + 1]) {
-        return 0;
-      }
-    }
-    t->clipped = 1;
-  }
-  if (kind == 4) {
-    t->power = 1;
-    if (!calculator(d, fn, t)) {
-      return 0;
-    }
-  } else {
-    double start[4] = {0}, end[4] = {1};
-    Node *a = get(d, fn, "C0"), *b = get(d, fn, "C1"), *power = get(d, fn, "N");
-    if (!numeric(power) || (power->number < 0 && t->domain[0] <= 0) ||
-        t->domain[0] < 0 || ((a || n != 1) && !exact_numbers(d, a, start, n)) ||
-        ((b || n != 1) && !exact_numbers(d, b, end, n))) {
-      return 0;
-    }
-    t->power = power->number;
-    for (int i = 0; i < n; i++) {
-      t->output[i] = (Affine){start[i], end[i] - start[i]};
-    }
-  }
   palette->tint = t;
   return 1;
 }
 
-static void tint_color(Color *c, const Tint *t, double sample) {
-  double x = fmin(t->domain[1], fmax(t->domain[0], unit(sample))), v[4];
+static void evaluate_function(const PdfFunction *t, double sample, double *v) {
+  double x = fmin(t->domain[1], fmax(t->domain[0], sample));
   if (t->power != 1) {
     x = pow(x, t->power);
   }
@@ -426,6 +434,11 @@ static void tint_color(Color *c, const Tint *t, double sample) {
       v[i] = fmin(t->range[2 * i + 1], fmax(t->range[2 * i], v[i]));
     }
   }
+}
+
+static void tint_color(Color *c, const PdfFunction *t, double sample) {
+  double v[4];
+  evaluate_function(t, unit(sample), v);
   if (t->cal) {
     calibrated_color(c, t->cal, v, t->channels);
   } else {
@@ -594,52 +607,68 @@ static void graphics_state(Painter *p, Node *dict) {
 static void shading(Painter *p, Node *v) {
   Document *d = p->canvas->d;
   cairo_t *cr = p->canvas->cr;
-  double xy[6], a[3] = {0}, b[3] = {1, 1, 1};
+  double xy[6], domain[2] = {0, 1}, box[4];
   int kind = whole(get(d, v, "ShadingType"), 0);
-  Node *f = get(d, v, "Function");
+  Node *bounds = get(d, v, "BBox"), *interval = get(d, v, "Domain");
   if ((kind != 2 && kind != 3) ||
-      !numbers(d, get(d, v, "Coords"), xy, kind == 2 ? 4 : 6) ||
-      whole(get(d, f, "FunctionType"), 0) != 2) {
+      !exact_numbers(d, get(d, v, "Coords"), xy, kind == 2 ? 4 : 6) ||
+      (kind == 3 && (xy[2] < 0 || xy[5] < 0)) ||
+      (bounds && !exact_numbers(d, bounds, box, 4)) ||
+      (interval && !exact_numbers(d, interval, domain, 2))) {
     return;
   }
   Palette space;
   int n = color_space(p, get(d, v, "ColorSpace"), &space, 0);
-  if (!n || n > 3 || space.bytes || space.nonmarking) {
+  if (!n || space.bytes || space.nonmarking) {
     return;
   }
-  numbers(d, get(d, f, "C0"), a, n);
-  numbers(d, get(d, f, "C1"), b, n);
-  double power = num(get(d, f, "N"), 1);
-  if (power <= 0) {
+  PdfFunction *fn = read_function(d, get(d, v, "Function"), n);
+  if (!fn) {
     return;
   }
   cairo_pattern_t *gradient =
       kind == 2 ? cairo_pattern_create_linear(xy[0], xy[1], xy[2], xy[3])
                 : cairo_pattern_create_radial(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
-  for (int i = 0; i <= 64; i++) {
-    double x = i / 64., t = pow(x, power), c[3];
-    for (int j = 0; j < 3; j++) {
-      int k = n == 1 ? 0 : j;
-      c[j] = a[k] + (b[k] - a[k]) * t;
-    }
-    if (space.tint || space.cal) {
-      Color stop = {0};
-      if (space.tint) {
-        tint_color(&stop, space.tint, c[0]);
-      } else {
-        calibrated_color(&stop, space.cal, c, n);
-      }
-      memcpy(c, stop.rgb, sizeof c);
-    }
-    cairo_pattern_add_color_stop_rgb(gradient, x, c[0], c[1], c[2]);
-  }
   Node *ext = get(d, v, "Extend"), *left = at(d, ext, 0), *right = at(d, ext, 1);
-  cairo_pattern_set_extend(gradient, CAIRO_EXTEND_NONE);
-  if (left && right && left->number && right->number) {
-    cairo_pattern_set_extend(gradient, CAIRO_EXTEND_PAD);
+  int start = left && left->kind == Boolean && left->number;
+  int end = right && right->kind == Boolean && right->number;
+  /* Cairo pads both ends. A coincident transparent stop on the outside
+   * of an unextended endpoint keeps the color ramp itself opaque. */
+  cairo_pattern_set_extend(gradient,
+                           start || end ? CAIRO_EXTEND_PAD : CAIRO_EXTEND_NONE);
+  if (!start && end) {
+    cairo_pattern_add_color_stop_rgba(gradient, 0, 0, 0, 0, 0);
+  }
+  for (int i = 0; i <= 64; i++) {
+    double x = i / 64., values[4];
+    evaluate_function(fn, domain[0] + x * (domain[1] - domain[0]), values);
+    Color stop = {0};
+    if (space.tint) {
+      tint_color(&stop, space.tint, values[0]);
+    } else if (space.cal) {
+      calibrated_color(&stop, space.cal, values, n);
+    } else {
+      color(&stop, values, n);
+    }
+    cairo_pattern_add_color_stop_rgb(gradient, x, stop.rgb[0], stop.rgb[1],
+                                     stop.rgb[2]);
+  }
+  if (start && !end) {
+    cairo_pattern_add_color_stop_rgba(gradient, 1, 0, 0, 0, 0);
+  }
+  cairo_save(cr);
+  if (bounds) {
+    /* The current path is not part of Cairo's saved graphics state. */
+    cairo_path_t *path = cairo_copy_path(cr);
+    cairo_new_path(cr);
+    cairo_rectangle(cr, box[0], box[1], box[2] - box[0], box[3] - box[1]);
+    cairo_clip(cr);
+    cairo_append_path(cr, path);
+    cairo_path_destroy(path);
   }
   cairo_set_source(cr, gradient);
   cairo_paint_with_alpha(cr, p->s.fill.alpha);
+  cairo_restore(cr);
   cairo_pattern_destroy(gradient);
 }
 

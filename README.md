@@ -35,7 +35,10 @@ and vector colors share the reader's device gray, RGB and CMYK conversion
 and string or stream lookup tables. CalGray and CalRGB use source gamma,
 the PDF XYZ matrix and Bradford adaptation to D65 before sRGB encoding.
 Lab images, indexed palettes and vectors use the same white adaptation after
-CIE lightness and chroma conversion. Separation images and vector marks use device
+CIE lightness and chroma conversion. Axial and radial gradients map their domain
+through the same functions as spot colors, with independent endpoint
+extension and local bounding boxes. Nonlinear curves use 64 intervals.
+Separation images and vector marks use device
 or calibrated alternates, Type 2 interpolation and a bounded affine subset
 of Type 4 calculators (`dup`, `exch`, `pop`, `roll`, `add`, `sub`, `mul`).
 Large images reuse each decoded tint within the image unless matte removal
