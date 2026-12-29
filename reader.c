@@ -882,7 +882,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     return;
   }
   int max = (1 << bits) - 1;
-  /* Decode each possible raw index once. Matte removal depends on each
+  /* Decode each possible raw index or tint once. Matte removal depends on each
    * pixel's opacity, so it must still precede the palette lookup below. */
   uint32_t pixels[256];
   /* Direct Lab diagrams often reuse colors across scanlines. Cache by the
@@ -893,7 +893,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   if (cache_lab) {
     memset(tags, 0, sizeof tags);
   }
-  int indexed = (palette.bytes || (palette.cal && n == 1)) && !matted &&
+  int indexed = (palette.bytes || palette.tint || (palette.cal && n == 1)) && !matted &&
                 (size_t)w * h > (size_t)max;
   if (indexed) {
     for (int s = 0; s <= max; s++) {
@@ -901,6 +901,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       double decoded = range[0] + s * (range[1] - range[0]) / max;
       if (palette.bytes) {
         indexed_color(&c, palette, decoded);
+      } else if (palette.tint) {
+        tint_color(&c, palette.tint, decoded);
       } else {
         calibrated_color(&c, palette.cal, &decoded, 1);
       }

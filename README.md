@@ -38,7 +38,8 @@ Lab images, indexed palettes and vectors use the same white adaptation after
 CIE lightness and chroma conversion. Separation images and vector marks use device
 or calibrated alternates, Type 2 interpolation and a bounded affine subset
 of Type 4 calculators (`dup`, `exch`, `pop`, `roll`, `add`, `sub`, `mul`).
-`/None` leaves the background untouched. DeviceN, sampled and stitching
+Large images reuse each decoded tint within the image unless matte removal
+depends on per-pixel opacity. `/None` leaves the background untouched. DeviceN, sampled and stitching
 tint functions, general calculator programs and plate overprinting are unsupported.
 The C99 reader uses libm for these transforms. Little CMS is used
 only to regenerate independent reference swatches. Nonzero BlackPoint,
