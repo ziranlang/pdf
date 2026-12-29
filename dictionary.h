@@ -440,7 +440,21 @@ static int numbers(Document *d, Node *a, double *out, int count) {
  * row begins on a byte boundary even when its final byte has padding. */
 static void tiff_row(unsigned char *row, int columns, int colors, int bits) {
   int samples = columns * colors;
-  if (bits == 8) {
+  if (bits == 1 && colors == 1) {
+    /* Prefix XOR reconstructs all eight levels in parallel. Preserve
+     * padding and use the previous byte's low bit as the carry. */
+    unsigned carry = 0;
+    for (int i = 0; i < columns; i += 8) {
+      unsigned v = row[i / 8];
+      v ^= v >> 1;
+      v ^= v >> 2;
+      v ^= v >> 4;
+      v ^= carry;
+      unsigned padding = columns - i < 8 ? (1u << (8 - columns + i)) - 1 : 0;
+      row[i / 8] = (v & ~padding) | (row[i / 8] & padding);
+      carry = (v & 1) * 255;
+    }
+  } else if (bits == 8) {
     for (int i = colors; i < samples; i++) {
       row[i] += row[i - colors];
     }

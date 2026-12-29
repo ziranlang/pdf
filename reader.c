@@ -829,7 +829,7 @@ static void gray_row(uint32_t *dest, const unsigned char *row, int width) {
 
 /* An opaque, pixel-aligned scan covering the page needs no temporary surface.
  * Require a rectangular, full-page clip, not just matching clip extents. */
-static int gray_page(cairo_t *cr, const unsigned char *data, int w, int h) {
+static int gray_page(cairo_t *cr, const unsigned char *data, int w, int h, int bits) {
   cairo_surface_t *page = cairo_get_target(cr);
   cairo_matrix_t m;
   cairo_get_matrix(cr, &m);
@@ -851,8 +851,39 @@ static int gray_page(cairo_t *cr, const unsigned char *data, int w, int h) {
   cairo_surface_flush(page);
   unsigned char *pixels = cairo_image_surface_get_data(page);
   int stride = cairo_image_surface_get_stride(page);
-  for (int y = 0; y < h; y++) {
-    gray_row((uint32_t *)(pixels + y * stride), data + y * w, w);
+  if (bits == 8) {
+    for (int y = 0; y < h; y++) {
+      gray_row((uint32_t *)(pixels + y * stride), data + y * w, w);
+    }
+  } else {
+    /* Expand a source byte at a time. The final byte of each row may
+     * contain unused low bits which must never reach the next row. */
+    uint32_t table[256][8];
+    int group = 8 / bits, mask = (1 << bits) - 1, row_bytes = (w + group - 1) / group;
+    for (int i = 0; i < 256; i++) {
+      for (int j = 0; j < group; j++) {
+        unsigned level = (i >> (8 - bits * (j + 1))) & mask;
+        table[i][j] = 0xff000000u | (level * (255 / mask) * 0x010101u);
+      }
+    }
+    for (int y = 0; y < h; y++) {
+      const unsigned char *src = data + y * row_bytes;
+      uint32_t *dest = (uint32_t *)(pixels + y * stride);
+      int x = 0;
+      for (; x + group <= w; x += group) {
+        const uint32_t *entry = table[*src++];
+        if (group == 8) {
+          memcpy(dest + x, entry, 8 * sizeof *dest);
+        } else if (group == 4) {
+          memcpy(dest + x, entry, 4 * sizeof *dest);
+        } else {
+          memcpy(dest + x, entry, 2 * sizeof *dest);
+        }
+      }
+      if (x < w) {
+        memcpy(dest + x, table[*src], (w - x) * sizeof *dest);
+      }
+    }
   }
   cairo_surface_mark_dirty(page);
   return 1;
@@ -1016,9 +1047,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   }
   int masked = !opacity && numbers(d, mask, bounds, 2 * n);
   int gray = !palette.tint && !palette.cal && !palette.bytes && !matted && n == 1 &&
-             bits == 8 && !masked && range[0] == 0 && range[1] == 1;
+             !stencil && !masked && range[0] == 0 && range[1] == 1;
   if (!opacity && gray && p->s.fill.alpha == 1 &&
-      gray_page(p->canvas->cr, data.p, w, h)) {
+      gray_page(p->canvas->cr, data.p, w, h, bits)) {
     return;
   }
   int rgb = !palette.cal && !matted && n == 3 && bits == 8 && range[0] == 0 &&
@@ -1094,7 +1125,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       }
       continue;
     }
-    if (gray) {
+    if (gray && bits == 8) {
       gray_row(dest, row, w);
       continue;
     }
