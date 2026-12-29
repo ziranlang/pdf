@@ -794,12 +794,33 @@ static int gradient_positions(const PdfFunction *fn, const double *domain,
   return count;
 }
 
+typedef struct ComponentStop ComponentStop;
+
+struct ComponentStop {
+  double position, value;
+  ComponentStop *next;
+};
+
 typedef struct {
   Document *d;
   cairo_pattern_t *pattern;
   Palette space;
   int remaining;
+  ComponentStop **tail;
 } Gradient;
+
+static void gradient_color(Gradient *g, double pos, double *values, int channels) {
+  Color stop = {0};
+  if (g->space.tint) {
+    tint_color(&stop, g->space.tint, values[0]);
+  } else if (g->space.cal) {
+    calibrated_color(&stop, g->space.cal, values, channels);
+  } else {
+    color(&stop, values, channels);
+  }
+  cairo_pattern_add_color_stop_rgb(g->pattern, pos, stop.rgb[0], stop.rgb[1],
+                                   stop.rgb[2]);
+}
 
 static void gradient_stop(Gradient *g, const PdfFunction *fn, double pos,
                           double input) {
@@ -808,16 +829,16 @@ static void gradient_stop(Gradient *g, const PdfFunction *fn, double pos,
   for (const PdfFunction *p = fn->parent; p; p = p->parent) {
     clip_output(p, values);
   }
-  Color stop = {0};
-  if (g->space.tint) {
-    tint_color(&stop, g->space.tint, values[0]);
-  } else if (g->space.cal) {
-    calibrated_color(&stop, g->space.cal, values, fn->channels);
-  } else {
-    color(&stop, values, fn->channels);
+  if (!g->tail) {
+    gradient_color(g, pos, values, fn->channels);
+    return;
   }
-  cairo_pattern_add_color_stop_rgb(g->pattern, pos, stop.rgb[0], stop.rgb[1],
-                                   stop.rgb[2]);
+  ComponentStop *point = reserve(g->d, sizeof *point);
+  if (point) {
+    *point = (ComponentStop){pos, values[0], NULL};
+    *g->tail = point;
+    g->tail = &point->next;
+  }
 }
 
 /* Equal endpoints alone cannot prove that a sampled or stitched function
@@ -918,6 +939,62 @@ static int gradient_interval(Gradient *g, const PdfFunction *fn, double start,
   return 1;
 }
 
+/* Merge the component grids before color conversion. At a hard join, emit
+ * both sides at the same position, changing all affected channels together. */
+static int gradient_functions(Gradient *g, Node *spec, int n, const double *domain) {
+  if (!spec || spec->kind != Array) {
+    PdfFunction *fn = read_function(g->d, spec, n);
+    return fn && gradient_interval(g, fn, 0, 1, domain[0], domain[1]);
+  }
+  if (spec->count != n) {
+    return 0;
+  }
+  int remaining = 1024;
+  ComponentStop *next[4] = {0};
+  Gradient collector = *g;
+  PdfFunction *functions[4];
+  for (int i = 0; i < n; i++) {
+    functions[i] = function_node(g->d, at(g->d, spec, i), 1, 0, &remaining);
+    collector.tail = &next[i];
+    if (!functions[i] ||
+        !gradient_interval(&collector, functions[i], 0, 1, domain[0], domain[1]) ||
+        g->d->error) {
+      return 0;
+    }
+  }
+  for (;;) {
+    double pos = 2;
+    for (int i = 0; i < n; i++) {
+      if (next[i] && next[i]->position < pos) {
+        pos = next[i]->position;
+      }
+    }
+    if (pos > 1) {
+      return 1;
+    }
+    double left[4], right[4];
+    int jump = 0;
+    for (int i = 0; i < n; i++) {
+      if (next[i] && next[i]->position == pos) {
+        left[i] = next[i]->value;
+        do {
+          right[i] = next[i]->value;
+          next[i] = next[i]->next;
+        } while (next[i] && next[i]->position == pos);
+        jump |= left[i] != right[i];
+      } else {
+        evaluate_function(functions[i], domain[0] + pos * (domain[1] - domain[0]),
+                          left + i);
+        right[i] = left[i];
+      }
+    }
+    gradient_color(g, pos, left, n);
+    if (jump) {
+      gradient_color(g, pos, right, n);
+    }
+  }
+}
+
 static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
   Document *d = p->canvas->d;
   double xy[6], domain[2] = {0, 1};
@@ -934,10 +1011,6 @@ static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
   if (!n || space.bytes || space.nonmarking) {
     return NULL;
   }
-  PdfFunction *fn = read_function(d, get(d, v, "Function"), n);
-  if (!fn) {
-    return NULL;
-  }
   cairo_pattern_t *gradient =
       kind == 2 ? cairo_pattern_create_linear(xy[0], xy[1], xy[2], xy[3])
                 : cairo_pattern_create_radial(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
@@ -951,8 +1024,8 @@ static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
   if (!start && end) {
     cairo_pattern_add_color_stop_rgba(gradient, 0, 0, 0, 0, 0);
   }
-  Gradient g = {d, gradient, space, 65536};
-  if (!gradient_interval(&g, fn, 0, 1, domain[0], domain[1])) {
+  Gradient g = {d, gradient, space, 65536, NULL};
+  if (!gradient_functions(&g, get(d, v, "Function"), n, domain)) {
     cairo_pattern_destroy(gradient);
     return NULL;
   }

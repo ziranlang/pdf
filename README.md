@@ -50,6 +50,8 @@ depends on per-pixel opacity. `/None` leaves the background untouched. Gradient 
 4,096 entries. Stitching functions select the right interval at an internal
 boundary, apply its Encode pair and clip the result to the optional Range.
 Stitched gradients keep separate stops on each side of a discontinuity.
+Axial and radial shadings also accept one scalar function per color component.
+Their sampling positions and hard joins are merged before color conversion.
 Function trees allow 12 nested levels and 1,024 expanded nodes. Gradient
 construction is limited to 65,536 stops per pattern. DeviceN,
 cubic interpolation, general calculator programs and plate overprinting
