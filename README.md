@@ -39,6 +39,11 @@ Lab images, indexed palettes and vectors use the same white adaptation after
 CIE lightness and chroma conversion. Axial and radial gradients map their domain
 through the same functions as spot colors, with independent endpoint
 extension and local bounding boxes. Nonlinear curves use 64 intervals.
+Graphics-state transfer functions apply to 8-bit RGB marks, text, images and
+shadings before compositing. `TR2` takes precedence over `TR`. A single
+function controls all channels. Four-function arrays must also have a valid
+gray/black entry, which the RGB output device does not use. `Identity` and
+`TR2` set to `Default` restore the default linear response.
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device

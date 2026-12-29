@@ -110,7 +110,12 @@ typedef struct {
 } Color;
 
 typedef struct {
+  PdfFunction *channels[4];
+} Transfer;
+
+typedef struct {
   Color fill, stroke;
+  Transfer *transfer;
   double size, leading, spacing, word, rise, scale;
   int mode;
   Node *font;
@@ -123,6 +128,8 @@ typedef struct {
   size_t used, capacity;
   int depth;
   size_t pixels;
+  Node *transfer_spec;
+  Transfer *transfer;
   Node *shading, *shading_resources;
   cairo_pattern_t *gradient;
 } Canvas;
@@ -136,11 +143,6 @@ typedef struct {
   cairo_matrix_t line, text;
   cairo_path_t *letters;
 } Painter;
-
-static void source_color(cairo_t *cr, Color c) {
-  cairo_set_source_rgba(cr, c.rgb[0], c.rgb[1], c.rgb[2],
-                        c.palette.nonmarking ? 0 : c.alpha);
-}
 
 static void color(Color *c, double *v, int n) {
   c->components = n;
@@ -588,6 +590,89 @@ static void evaluate_function(const PdfFunction *t, double sample, double *v) {
   clip_output(t, v);
 }
 
+/* Transfer functions operate on device values. This reader has an RGB
+ * output device, so the fourth (gray/black) entry is validated but unused. */
+static void set_transfer(Painter *p, Node *dict) {
+  Canvas *canvas = p->canvas;
+  Document *d = canvas->d;
+  Node *tr2 = raw_field(d, dict, "TR2");
+  Node *spec = tr2 ? resolve(d, tr2) : get(d, dict, "TR");
+  if (!spec) {
+    return;
+  }
+  if (named(spec, "Identity") || (tr2 && named(spec, "Default"))) {
+    p->s.transfer = NULL;
+    return;
+  }
+  if (spec == canvas->transfer_spec) {
+    p->s.transfer = canvas->transfer;
+    return;
+  }
+  int array = spec->kind == Array;
+  if (array && spec->count != 4) {
+    return;
+  }
+  Transfer next = {0};
+  int remaining = 1024;
+  for (int i = 0; i < 4; i++) {
+    PdfFunction *fn =
+        !array && i ? next.channels[0]
+                    : function_node(d, array ? at(d, spec, i) : spec, 1, 0, &remaining);
+    if (!fn || fn->domain[0] != 0 || fn->domain[1] != 1) {
+      return;
+    }
+    next.channels[i] = fn;
+  }
+  Transfer *transfer = reserve(d, sizeof *transfer);
+  if (transfer) {
+    *transfer = next;
+    canvas->transfer_spec = spec;
+    canvas->transfer = p->s.transfer = transfer;
+  }
+}
+
+static unsigned transfer_byte(const Transfer *transfer, int channel, unsigned value) {
+  double result;
+  evaluate_function(transfer->channels[channel], value / 255., &result);
+  return (unsigned)round(255 * unit(result));
+}
+
+static void source_color(cairo_t *cr, Color c, const Transfer *transfer) {
+  if (transfer) {
+    for (int j = 0; j < 3; j++) {
+      c.rgb[j] = transfer_byte(transfer, j, (unsigned)round(255 * c.rgb[j])) / 255.;
+    }
+  }
+  cairo_set_source_rgba(cr, c.rgb[0], c.rgb[1], c.rgb[2],
+                        c.palette.nonmarking ? 0 : c.alpha);
+}
+
+static void transfer_surface(cairo_surface_t *surface, const Transfer *transfer) {
+  cairo_surface_flush(surface);
+  unsigned char *data = cairo_image_surface_get_data(surface);
+  int stride = cairo_image_surface_get_stride(surface);
+  int width = cairo_image_surface_get_width(surface);
+  int height = cairo_image_surface_get_height(surface);
+  for (int y = 0; y < height; y++) {
+    uint32_t *row = (uint32_t *)(data + y * stride);
+    for (int x = 0; x < width; x++) {
+      uint32_t pixel = row[x];
+      unsigned alpha = pixel >> 24;
+      if (!alpha) {
+        continue;
+      }
+      uint32_t out = alpha;
+      for (int j = 0; j < 3; j++) {
+        unsigned byte = (pixel >> (16 - j * 8)) & 255;
+        unsigned value = transfer_byte(transfer, j, (byte * 255 + alpha / 2) / alpha);
+        out = (out << 8) | ((value * alpha + 127) / 255);
+      }
+      row[x] = out;
+    }
+  }
+  cairo_surface_mark_dirty(surface);
+}
+
 static void tint_color(Color *c, const PdfFunction *t, double sample) {
   double v[4];
   evaluate_function(t, unit(sample), v);
@@ -687,11 +772,11 @@ static void paint_path(Painter *p, int fill, int stroke, int even) {
   cairo_t *cr = p->canvas->cr;
   if (fill) {
     cairo_set_fill_rule(cr, even ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
-    source_color(cr, p->s.fill);
+    source_color(cr, p->s.fill, p->s.transfer);
     cairo_fill_preserve(cr);
   }
   if (stroke) {
-    source_color(cr, p->s.stroke);
+    source_color(cr, p->s.stroke, p->s.transfer);
     cairo_stroke_preserve(cr);
   }
   if (p->clip) {
@@ -724,6 +809,7 @@ static void dash(Document *d, cairo_t *cr, Node *list, double phase) {
 }
 
 static void graphics_state(Painter *p, Node *dict) {
+  set_transfer(p, dict);
   Document *d = p->canvas->d;
   cairo_t *cr = p->canvas->cr;
   Node *v;
@@ -1130,6 +1216,15 @@ static void shading(Painter *p, Node *v) {
     cairo_path_destroy(path);
   }
   cairo_set_source(cr, canvas->gradient);
+  if (p->s.transfer) {
+    /* Apply transfer after interpolation, keeping the cached pattern raw. */
+    cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_reset_clip(cr);
+    cairo_paint(cr);
+    transfer_surface(cairo_get_group_target(cr), p->s.transfer);
+    cairo_pop_group_to_source(cr);
+  }
   cairo_paint_with_alpha(cr, p->s.fill.alpha);
   cairo_restore(cr);
 }
@@ -1372,7 +1467,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   int masked = !opacity && numbers(d, mask, bounds, 2 * n);
   int gray = !palette.tint && !palette.cal && !palette.bytes && !matted && n == 1 &&
              !stencil && !masked && range[0] == 0 && range[1] == 1;
-  if (!opacity && gray && p->s.fill.alpha == 1 &&
+  if (!p->s.transfer && !opacity && gray && p->s.fill.alpha == 1 &&
       gray_page(p->canvas->cr, data.p, w, h, bits)) {
     return;
   }
@@ -1524,6 +1619,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     }
   }
   cairo_surface_mark_dirty(surface);
+  if (p->s.transfer) {
+    transfer_surface(surface, p->s.transfer);
+  }
   cairo_t *cr = p->canvas->cr;
   cairo_save(cr);
   cairo_translate(cr, 0, 1);
@@ -1797,12 +1895,12 @@ static void show_text(Painter *p, Node *v) {
         (s->size * advance + s->spacing + (ch == 32 ? s->word : 0)) * s->scale, 0);
   }
   if ((s->mode & 3) == 0 || (s->mode & 3) == 2) {
-    source_color(cr, s->fill);
+    source_color(cr, s->fill, s->transfer);
     cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
     cairo_fill_preserve(cr);
   }
   if ((s->mode & 3) == 1 || (s->mode & 3) == 2) {
-    source_color(cr, s->stroke);
+    source_color(cr, s->stroke, s->transfer);
     cairo_stroke_preserve(cr);
   }
   if (s->mode >= 4) {
