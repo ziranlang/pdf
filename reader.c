@@ -140,8 +140,7 @@ typedef struct {
   Node *mask_forms[12];
   SoftMask *masks;
   size_t pixels;
-  Node *layers, *on, *off;
-  int base_off;
+  unsigned char *layers;
   Node *transfer_spec;
   Transfer *transfer;
   Node *shading, *shading_resources;
@@ -160,29 +159,41 @@ typedef struct {
   cairo_path_t *letters;
 } Painter;
 
-/* Group identity is the indirect dictionary, never the display name. */
-static int layer_list(Document *d, Node *list, Node *group) {
-  if (list && list->kind == Array) {
-    for (Node *it = list->first; it; it = it->next) {
+/* Index the catalog once by indirect object identity. Zero means the
+ * group is unregistered and therefore unaffected by this configuration. */
+static void index_layers(Canvas *canvas, Node *properties) {
+  Document *d = canvas->d;
+  Node *registered = get(d, properties, "OCGs");
+  if (!registered || registered->kind != Array || !registered->count) {
+    return;
+  }
+  Node *config = get(d, properties, "D");
+  Node *lists[] = {registered, get(d, config, "ON"), get(d, config, "OFF")};
+  unsigned char states[] = {named(get(d, config, "BaseState"), "OFF") ? 2 : 1, 1, 2};
+  canvas->layers = reserve(d, d->size);
+  if (!canvas->layers) {
+    return;
+  }
+  for (int i = 0; i < 3; i++) {
+    if (!lists[i] || lists[i]->kind != Array) {
+      continue;
+    }
+    for (Node *it = lists[i]->first; it; it = it->next) {
       if (++d->work > 5000000) {
         d->error = 1;
-        break;
+        return;
       }
-      if (resolve(d, it) == group) {
-        return 1;
+      if (it->kind == Reference && it->id > 0 && it->id < d->size &&
+          it->gen == d->xref[it->id].gen && (!i || canvas->layers[it->id])) {
+        canvas->layers[it->id] = states[i];
       }
     }
   }
-  return 0;
 }
 
 static int layer_on(Canvas *canvas, Node *group) {
-  Document *d = canvas->d;
-  if (!layer_list(d, canvas->layers, group)) {
-    return 1;
-  }
-  return !layer_list(d, canvas->off, group) &&
-         (!canvas->base_off || layer_list(d, canvas->on, group));
+  return group && group->id >= 0 && group->id < canvas->d->size &&
+         canvas->layers[group->id] != 2;
 }
 
 static int expression(Canvas *canvas, Node *v, int depth) {
@@ -2661,11 +2672,7 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   cairo_translate(cr, -box[0], -box[1]);
   cairo_set_line_width(cr, 1);
   Canvas canvas = {.d = d, .cr = cr};
-  Node *properties = get(d, catalog, "OCProperties"), *config = get(d, properties, "D");
-  canvas.layers = get(d, properties, "OCGs");
-  canvas.on = get(d, config, "ON");
-  canvas.off = get(d, config, "OFF");
-  canvas.base_off = named(get(d, config, "BaseState"), "OFF");
+  index_layers(&canvas, get(d, catalog, "OCProperties"));
   Painter p = {.canvas = &canvas, .resources = info.resources};
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
   p.s.fill.components = p.s.stroke.components = 1;
