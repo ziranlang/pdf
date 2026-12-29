@@ -542,7 +542,43 @@ export interface PdfCollection {
   complete: boolean;
 }
 
+export interface PdfNumberFormat {
+  unit: string;
+  factor: number;
+  fraction: "D" | "F" | "R" | "T";
+  denominator: number;
+  fixed: boolean;
+  thousands: string;
+  decimal: string;
+  prefix: string;
+  suffix: string;
+  unitFirst: boolean;
+}
+
+export interface PdfMeasure {
+  ratio: string;
+  origin: number[];
+  /** Dimensions in the first X and Y units, before display rotation. */
+  width: number;
+  height: number;
+  yToX: number | null;
+  x: PdfNumberFormat[];
+  y: PdfNumberFormat[];
+  distance: PdfNumberFormat[];
+  area: PdfNumberFormat[];
+  angle: PdfNumberFormat[];
+  slope: PdfNumberFormat[];
+}
+
+export interface PdfViewport {
+  name: string | null;
+  box: number[];
+  measure: PdfMeasure | null;
+}
+
 export interface PdfPage {
+  viewports: PdfViewport[];
+  viewportsComplete: boolean;
   collection: PdfCollection | null;
   metadata: PdfMetadata;
   presentation: PdfPresentation;

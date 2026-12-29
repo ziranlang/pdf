@@ -172,7 +172,7 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
       /* Share the original 4096-pair budget across wide leaves. Extend
        * sorted prefixes lazily so later bad keys cannot hide earlier hits. */
       NameLeaf *cache = NULL;
-      if (names->count >= 64 && names->count <= 8192 && r->total) {
+      if (names->count >= 64 && names->count <= 32768 && r->total) {
         cache = r->leaves;
         while (cache && cache->names != names) {
           cache = cache->next;

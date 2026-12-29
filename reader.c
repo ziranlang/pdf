@@ -12,7 +12,27 @@ static void clear_article(PdfArticle *article) {
   free(article->beads);
 }
 
+static void clear_viewport(PdfViewport *v) {
+  free(v->name);
+  free(v->ratio);
+  for (int i = 0; i < 6; i++) {
+    for (size_t j = 0; j < v->counts[i]; j++) {
+      PdfNumberFormat *f = v->formats[i] + j;
+      free(f->unit);
+      free(f->thousands);
+      free(f->decimal);
+      free(f->prefix);
+      free(f->suffix);
+    }
+    free(v->formats[i]);
+  }
+}
+
 void pdf_page_clear(PdfPage *page) {
+  for (size_t i = 0; i < page->viewport_count; i++) {
+    clear_viewport(page->viewports + i);
+  }
+  free(page->viewports);
   PdfMetadata *m = &page->metadata;
   free(m->title);
   free(m->author);
@@ -263,6 +283,134 @@ static char *metadata_text(Node *v, size_t *remaining, int *complete) {
     *complete = 0;
   }
   return text;
+}
+
+typedef struct {
+  size_t bytes, formats;
+} MeasureBudget;
+
+static int measure_type(Document *d, Node *obj, const char *type) {
+  if (!obj || obj->kind != Dict) {
+    return 0;
+  }
+  int ok = 1;
+  Node *value = optional_field(d, obj, "Type", &ok);
+  return ok && (!value || named(value, type));
+}
+
+static int number_format(Document *d, Node *obj, PdfNumberFormat *f,
+                         MeasureBudget *budget) {
+  if (!measure_type(d, obj, "NumberFormat")) {
+    return 0;
+  }
+  int ok = 1;
+  f->unit = metadata_text(get(d, obj, "U"), &budget->bytes, &ok);
+  f->factor = num(get(d, obj, "C"), 0);
+  Node *mode = optional_field(d, obj, "F", &ok),
+       *order = optional_field(d, obj, "O", &ok);
+  Node *den = optional_field(d, obj, "D", &ok),
+       *fixed = optional_field(d, obj, "FD", &ok);
+  f->fraction = !mode || named(mode, "D") ? "D"
+                : named(mode, "F")        ? "F"
+                : named(mode, "R")        ? "R"
+                : named(mode, "T")        ? "T"
+                                          : NULL;
+  f->denominator = den ? whole(den, 0) : 16;
+  f->unit_first = named(order, "P");
+  if (!ok || !f->unit || f->factor <= 0 || !f->fraction || f->denominator <= 0 ||
+      (order && !f->unit_first && !named(order, "S")) ||
+      (fixed && fixed->kind != Boolean)) {
+    return 0;
+  }
+  f->fixed = fixed && fixed->number;
+  const char *keys[] = {"RT", "RD", "PS", "SS"};
+  char **fields[] = {&f->thousands, &f->decimal, &f->prefix, &f->suffix};
+  for (int i = 0; i < 4; i++) {
+    *fields[i] =
+        metadata_text(optional_field(d, obj, keys[i], &ok), &budget->bytes, &ok);
+  }
+  return ok;
+}
+
+static int read_viewport(Document *d, Node *obj, PdfViewport *v,
+                         MeasureBudget *budget) {
+  if (!measure_type(d, obj, "Viewport") ||
+      !page_box(d, get(d, obj, "BBox"), NULL, v->box)) {
+    return 0;
+  }
+  int ok = 1;
+  v->name = metadata_text(optional_field(d, obj, "Name", &ok), &budget->bytes, &ok);
+  Node *m = optional_field(d, obj, "Measure", &ok);
+  if (!m) {
+    return ok;
+  }
+  if (!measure_type(d, m, "Measure")) {
+    return 0;
+  }
+  Node *sub = optional_field(d, m, "Subtype", &ok),
+       *origin = optional_field(d, m, "O", &ok);
+  if (sub && !named(sub, "RL")) {
+    return 0;
+  }
+  memcpy(v->origin, v->box, sizeof v->origin);
+  if (origin && (origin->count != 2 || !numbers(d, origin, v->origin, 2))) {
+    return 0;
+  }
+  v->ratio = metadata_text(get(d, m, "R"), &budget->bytes, &ok);
+  if (!v->ratio || !ok) {
+    return 0;
+  }
+  const char *keys[] = {"X", "Y", "D", "A", "T", "S"};
+  for (int i = 0; i < 6; i++) {
+    Node *a = optional_field(d, m, keys[i], &ok);
+    if (!a && (i == 1 || i >= 4)) {
+      continue;
+    }
+    if (!a || a->kind != Array || !a->count || a->count > 16 ||
+        (size_t)a->count > budget->formats) {
+      return 0;
+    }
+    budget->formats -= a->count;
+    v->formats[i] = calloc(a->count, sizeof(PdfNumberFormat));
+    if (!v->formats[i]) {
+      return 0;
+    }
+    for (Node *it = a->first; it; it = it->next) {
+      if (!number_format(d, resolve(d, it), v->formats[i] + v->counts[i]++, budget)) {
+        return 0;
+      }
+    }
+  }
+  Node *cyx = optional_field(d, m, "CYX", &ok);
+  if (cyx && v->counts[1] && (v->y_to_x = num(cyx, 0)) <= 0) {
+    return 0;
+  }
+  v->width = (v->box[2] - v->box[0]) * v->formats[0]->factor;
+  v->height = (v->box[3] - v->box[1]) * v->formats[v->counts[1] ? 1 : 0]->factor;
+  return ok;
+}
+
+static void page_viewports(Document *d, Node *leaf, PdfPage *page) {
+  page->viewports_complete = 1;
+  Node *a = optional_field(d, leaf, "VP", &page->viewports_complete);
+  if (!a) {
+    return;
+  }
+  if (a->kind != Array || a->count > 256 ||
+      (a->count && !(page->viewports = calloc(a->count, sizeof(PdfViewport))))) {
+    page->viewports_complete = 0;
+    return;
+  }
+  MeasureBudget budget = {1048576, 1024};
+  for (Node *it = a->first; it; it = it->next) {
+    PdfViewport v = {0};
+    if (read_viewport(d, resolve(d, it), &v, &budget)) {
+      page->viewports[page->viewport_count++] = v;
+    } else {
+      clear_viewport(&v);
+      page->viewports_complete = 0;
+    }
+  }
 }
 
 static void page_metadata(Document *d, Node *catalog, Node *leaf, PdfPage *page) {
@@ -3636,6 +3784,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   pdf_annotations(d, catalog, info.page, notes, page, requested);
   pdf_presentation(d, catalog, page, requested);
   page_transition(d, info.page, &page->presentation);
+  page_viewports(d, info.page, page);
   page_metadata(d, catalog, info.page, page);
   pdf_open_actions(d, catalog, page);
   pdf_outlines(d, catalog, page, requested);

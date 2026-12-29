@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read calibrated drawing viewports and units, and speed up links in very large destination lists.
 - Read PDF portfolio folders, colors, layout, columns and sort preferences. Speed up wide tables and large destination trees.
 - Read document properties and page modification dates, and speed up links across large destination lists.
 - Read slideshow timing and transition settings, and speed up links in legacy destination dictionaries.

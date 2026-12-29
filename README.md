@@ -242,6 +242,21 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Drawing measurements
+
+`page.viewports` preserves page order and normalizes each box in default user
+space. A viewport without a scale has `measure: null`. Rectilinear measurements
+include the scale text, origin (defaulting to the lower left), and width and
+height in the first declared units. Y uses X when omitted. Multiply height by
+`yToX` when supplied to express it in X units. Each axis, distance, area, angle
+and slope retains its ordered conversion factors and number formatting. Later
+units convert from the preceding unit. These values do not alter page pixels.
+
+`viewportsComplete` is false for invalid entries, unsupported scales including
+geospatial measurements, or limits exceeded. Valid neighbors remain available.
+The reader accepts up to 256 viewports, 16 units per list, 1,024 formats and
+1 MiB of encoded viewport text per page.
+
 ### Document properties
 
 `page.metadata` decodes the document information dictionary and catalog

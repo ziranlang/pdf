@@ -178,6 +178,24 @@ typedef struct {
 } PdfCollection;
 
 typedef struct {
+  char *unit, *thousands, *decimal, *prefix, *suffix;
+  const char *fraction;
+  double factor;
+  int denominator, fixed, unit_first;
+} PdfNumberFormat;
+
+typedef struct {
+  char *name, *ratio;
+  double box[4], origin[2], width, height, y_to_x;
+  /* X, Y, distance, area, angle and slope. Absent Y borrows X on read. */
+  PdfNumberFormat *formats[6];
+  size_t counts[6];
+} PdfViewport;
+
+typedef struct {
+  PdfViewport *viewports;
+  size_t viewport_count;
+  int viewports_complete;
   PdfMetadata metadata;
   PdfCollection collection;
   PdfPresentation presentation;

@@ -492,6 +492,63 @@ static ZxValue transition_values(ZxRuntime *r, const PdfTransition *t) {
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
 
+static ZxValue measure_values(ZxRuntime *r, const PdfViewport *v) {
+  if (!v->ratio) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "ratio"),  zx_utf8(r, "origin"),   zx_utf8(r, "width"),
+                    zx_utf8(r, "height"), zx_utf8(r, "yToX"),     zx_utf8(r, "x"),
+                    zx_utf8(r, "y"),      zx_utf8(r, "distance"), zx_utf8(r, "area"),
+                    zx_utf8(r, "angle"),  zx_utf8(r, "slope")};
+  ZxValue origin[] = {zx_number(v->origin[0]), zx_number(v->origin[1])};
+  ZxValue values[11] = {zx_utf8(r, v->ratio), zx_array(r, origin, 2),
+                        zx_number(v->width), zx_number(v->height),
+                        v->y_to_x ? zx_number(v->y_to_x) : zx_null()};
+  ZxValue fields[] = {zx_utf8(r, "unit"),     zx_utf8(r, "factor"),
+                      zx_utf8(r, "fraction"), zx_utf8(r, "denominator"),
+                      zx_utf8(r, "fixed"),    zx_utf8(r, "thousands"),
+                      zx_utf8(r, "decimal"),  zx_utf8(r, "prefix"),
+                      zx_utf8(r, "suffix"),   zx_utf8(r, "unitFirst")};
+  for (int i = 0; i < 6; i++) {
+    if (i == 1 && !v->counts[i]) {
+      values[6] = values[5];
+      continue;
+    }
+    ZxValue list = values[5 + i] = zx_array(r, NULL, 0);
+    for (size_t j = 0; j < v->counts[i]; j++) {
+      const PdfNumberFormat *f = v->formats[i] + j;
+      ZxValue item[] = {zx_utf8(r, f->unit),
+                        zx_number(f->factor),
+                        zx_utf8(r, f->fraction),
+                        zx_number(f->denominator),
+                        zx_boolean(f->fixed),
+                        zx_utf8(r, f->thousands ? f->thousands : ","),
+                        zx_utf8(r, f->decimal ? f->decimal : "."),
+                        zx_utf8(r, f->prefix ? f->prefix : " "),
+                        zx_utf8(r, f->suffix ? f->suffix : " "),
+                        zx_boolean(f->unit_first)};
+      zx_set(r, list, zx_number(j),
+             zx_object(r, fields, item, sizeof fields / sizeof *fields));
+    }
+  }
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
+static ZxValue viewport_values(ZxRuntime *r, const PdfPage *page) {
+  ZxValue list = zx_array(r, NULL, 0);
+  if (!page->viewport_count) {
+    return list;
+  }
+  ZxValue keys[] = {zx_utf8(r, "name"), zx_utf8(r, "box"), zx_utf8(r, "measure")};
+  for (size_t i = 0; i < page->viewport_count; i++) {
+    const PdfViewport *v = page->viewports + i;
+    ZxValue values[] = {v->name ? zx_utf8(r, v->name) : zx_null(),
+                        box_values(r, v->box), measure_values(r, v)};
+    zx_set(r, list, zx_number(i), zx_object(r, keys, values, 3));
+  }
+  return list;
+}
+
 static ZxValue metadata_values(ZxRuntime *r, const PdfMetadata *m) {
   ZxValue keys[] = {
       zx_utf8(r, "title"),         zx_utf8(r, "author"),       zx_utf8(r, "subject"),
@@ -828,6 +885,8 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "outlinesComplete"),
                     zx_utf8(r, "articles"),
                     zx_utf8(r, "articlesComplete"),
+                    zx_utf8(r, "viewports"),
+                    zx_utf8(r, "viewportsComplete"),
                     zx_utf8(r, "metadata"),
                     zx_utf8(r, "presentation"),
                     zx_utf8(r, "openActions"),
@@ -863,6 +922,8 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       zx_boolean(page.outlines_complete),
                       article_values(r, &page),
                       zx_boolean(page.articles_complete),
+                      viewport_values(r, &page),
+                      zx_boolean(page.viewports_complete),
                       metadata_values(r, &page.metadata),
                       presentation_values(r, &page.presentation),
                       link_values(r, page.open_actions, page.open_action_count),
