@@ -232,7 +232,16 @@ export interface PdfFile {
 export interface PdfLink {
   /** Index into the page's annotations, which provide bounds and flags. */
   annotation: number;
-  /** Zero-based destination page, or -1 for a URI action. */
+  action: "Dest" | "GoTo" | "GoToR" | "Named" | "URI";
+  /** Index of the action containing this Next entry, or -1 for the primary target. */
+  parent: number;
+  command: "" | "FirstPage" | "LastPage" | "NextPage" | "PrevPage";
+  /** Remote GoTo file and exact destination key bytes, never opened. */
+  filename: string;
+  keyType: "" | "name" | "string";
+  keyHex: string;
+  newWindow: boolean | null;
+  /** Zero-based local or remote page, or -1 for a URI or remote named target. */
   page: number;
   fit: "" | "Fit" | "FitB" | "FitH" | "FitV" | "FitBH" | "FitBV" | "FitR" | "XYZ";
   /** Destination operands in PDF order. Null retains the current value. */

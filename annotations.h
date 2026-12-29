@@ -71,7 +71,7 @@ static int note_link(Document *d, Node **notes, PdfPage *page, Node *note,
 }
 
 static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
-                            PdfPage *page) {
+                            PdfPage *page, int requested) {
   page->links_complete = 1;
   page->annotations_complete = 1;
   if (!list || (list->kind == Array && !list->count)) {
@@ -101,11 +101,12 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     }
     notes[page->annotation_count++] = v;
   }
-  size_t remaining = 1048576, link_remaining = 1048576;
+  size_t remaining = 1048576;
+  LinkReader links = {.d = d, .catalog = catalog, .page = page, .remaining = 1048576};
   for (size_t index = 0; index < page->annotation_count; index++) {
     Node *v = notes[index];
     if (named(get(d, v, "Subtype"), "Link")) {
-      read_link(d, catalog, v, page, (int)index, &link_remaining);
+      read_link(&links, v, (int)index, requested);
     }
     PdfAnnotation *a = &page->annotations[index];
     const char *keys[] = {"Subtype", "Contents",     "NM",        "M",  "T",

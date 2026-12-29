@@ -177,10 +177,12 @@ static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
   if (!page->link_count) {
     return links;
   }
-  ZxValue keys[] = {zx_utf8(r, "annotation"), zx_utf8(r, "page"),
-                    zx_utf8(r, "fit"),        zx_utf8(r, "args"),
-                    zx_utf8(r, "uri"),        zx_utf8(r, "base"),
-                    zx_utf8(r, "isMap"),      zx_utf8(r, "highlight")};
+  ZxValue keys[] = {
+      zx_utf8(r, "annotation"), zx_utf8(r, "page"),      zx_utf8(r, "fit"),
+      zx_utf8(r, "args"),       zx_utf8(r, "uri"),       zx_utf8(r, "base"),
+      zx_utf8(r, "isMap"),      zx_utf8(r, "highlight"), zx_utf8(r, "action"),
+      zx_utf8(r, "parent"),     zx_utf8(r, "command"),   zx_utf8(r, "filename"),
+      zx_utf8(r, "keyType"),    zx_utf8(r, "keyHex"),    zx_utf8(r, "newWindow")};
   for (size_t i = 0; i < page->link_count; i++) {
     const PdfLink *link = page->links + i;
     ZxValue args[4];
@@ -194,7 +196,15 @@ static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
                         zx_utf8(r, link->uri ? link->uri : ""),
                         zx_utf8(r, link->base ? link->base : ""),
                         zx_boolean(link->is_map),
-                        zx_utf8(r, link->highlight)};
+                        zx_utf8(r, link->highlight),
+                        zx_utf8(r, link->action),
+                        zx_number(link->parent),
+                        zx_utf8(r, link->command ? link->command : ""),
+                        zx_utf8(r, link->filename ? link->filename : ""),
+                        zx_utf8(r, link->key_type ? link->key_type : ""),
+                        zx_utf8(r, link->key_hex ? link->key_hex : ""),
+                        link->new_window < 0 ? zx_null()
+                                             : zx_boolean(link->new_window)};
     zx_set(r, links, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }

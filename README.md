@@ -133,7 +133,9 @@ be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotatio
 
 ### Link targets
 
-`links` lists primary destinations of Link annotations in page order. Each
+`links` lists Link annotations in page order, with each primary target followed
+by its `Next` actions in depth-first array order. `parent` is the index of the
+containing action in `links`, or -1 for a primary target. Each
 `annotation` indexes `annotations` for its rectangle, flags and appearance.
 `highlight` is the declared highlighting mode, defaulting to `I`.
 
@@ -147,9 +149,18 @@ FitBH use top, while FitV and FitBV use left. Fit and FitB take no operands.
 URI actions have `page` set to -1 and an empty `fit`. `uri` and `base` keep
 the untrusted ASCII reference and catalog base separate. `isMap` records
 whether the action requests pointer coordinates. No target is opened.
-`linksComplete` is false for unresolved targets, unsupported actions, action
-chains or exhausted limits. Only the primary action is reported. URI strings
-share a 1 MiB page budget. Name-tree lookup follows at most 32 levels.
+
+`action` distinguishes Dest, GoTo, URI, Named and GoToR. Named page commands
+resolve from the last local page in that chain, staying at the first or last
+page when navigation would go past it. Remote GoTo targets expose the
+untrusted filename, nullable `newWindow` preference and either a zero-based
+remote page or a `keyType` and exact `keyHex` bytes for a named destination.
+Remote files are never opened and their page ranges cannot be checked.
+
+`linksComplete` is false for unresolved targets, unsupported actions, cycles
+or exhausted limits. The reader keeps the resolved prefix of each chain.
+It allows 1,024 targets and 1 MiB of link strings per page. Name-tree and
+action traversal each follow at most 32 levels.
 
 ### Page labels
 

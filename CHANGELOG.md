@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Resolve local PDF links and report URI targets without opening them.
+- Read PDF link chains, named navigation commands, local and remote destinations and URI targets.
 - Extract replacement text from PDF marked content and its linked structure elements.
 - Read logical PDF page labels with Unicode prefixes and decimal, Roman or alphabetic numbering.
 - List PDF attachment and associated file metadata for documents, pages, annotations, graphics and tagged content.

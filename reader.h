@@ -30,11 +30,11 @@ typedef struct {
 } PdfFile;
 
 typedef struct {
-  int annotation, page, count, is_map;
+  int annotation, page, count, is_map, parent, new_window;
   unsigned retain;
   double args[4];
-  const char *fit, *highlight;
-  char *uri, *base;
+  const char *fit, *highlight, *action, *command, *key_type;
+  char *uri, *base, *filename, *key_hex;
 } PdfLink;
 
 typedef struct {

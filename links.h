@@ -2,6 +2,7 @@
 #define ZIRAN_PDF_LINKS_H
 #include "reader.h"
 #include "pdf_text.h"
+#include "objects.h"
 
 /* A destination identifies a page object, not its position in the xref.
  * Count preceding siblings on the path back to the catalog's page tree. */
@@ -118,7 +119,8 @@ static int destination(Document *d, Node *catalog, Node *dest, PdfLink *link) {
       dest = get(d, dest, "D");
     }
   }
-  if (!dest || dest->kind != Array || !dest->first || dest->first->kind != Reference) {
+  if (!dest || dest->kind != Array || !dest->first ||
+      (!link->filename && dest->first->kind != Reference)) {
     return 0;
   }
   Node *fit = at(d, dest, 1);
@@ -148,7 +150,8 @@ static int destination(Document *d, Node *catalog, Node *dest, PdfLink *link) {
   if (link->count == 3 && link->args[2] < 0) {
     return 0;
   }
-  link->page = destination_page(d, catalog, at(d, dest, 0));
+  link->page = link->filename ? whole(at(d, dest, 0), -1)
+                              : destination_page(d, catalog, at(d, dest, 0));
   return link->page >= 0;
 }
 
@@ -168,66 +171,187 @@ static char *link_uri(Node *value, size_t *remaining) {
   return copy_bytes(value->str, value->len);
 }
 
-static void read_link(Document *d, Node *catalog, Node *note, PdfPage *page, int index,
-                      size_t *remaining) {
+static void clear_link(PdfLink *link) {
+  free(link->uri);
+  free(link->base);
+  free(link->filename);
+  free(link->key_hex);
+}
+
+typedef struct {
+  Document *d;
+  Node *catalog, *path[32];
+  PdfPage *page;
+  size_t capacity, remaining;
+  int current, annotation;
+  const char *highlight;
+} LinkReader;
+
+static int remote_target(LinkReader *r, Node *a, PdfLink *link) {
+  Document *d = r->d;
+  Node *file = get(d, a, "F"), *dest = get(d, a, "D"), *window = get(d, a, "NewWindow");
+  if (!file || !dest || (window && window->kind != Boolean)) {
+    return 0;
+  }
+  if (window) {
+    link->new_window = window->number != 0;
+  }
+  if (file->kind == Dict) {
+    Node *type = get(d, file, "Type");
+    if (type && !named(type, "Filespec")) {
+      return 0;
+    }
+    file = get(d, file, raw_field(d, file, "UF") ? "UF" : "F");
+  }
+  if (!file || file->kind != String || !file->len || file->len > r->remaining) {
+    return 0;
+  }
+  link->filename = decode_text(file);
+  if (!link->filename || !*link->filename || strlen(link->filename) > r->remaining) {
+    return 0;
+  }
+  r->remaining -= strlen(link->filename);
+  if (dest->kind == Name || dest->kind == String) {
+    if (dest->len > r->remaining / 2) {
+      return 0;
+    }
+    link->key_type = dest->kind == Name ? "name" : "string";
+    link->key_hex = field_string(dest, PT_STRING_BYTE);
+    r->remaining -= 2 * dest->len;
+    return link->key_hex != NULL;
+  }
+  return destination(d, r->catalog, dest, link);
+}
+
+static int action_target(LinkReader *r, Node *a, PdfLink *link) {
+  Document *d = r->d;
+  Node *type = get(d, a, "Type"), *kind = get(d, a, "S");
+  if (type && !named(type, "Action")) {
+    return 0;
+  }
+  if (named(kind, "GoTo")) {
+    link->action = "GoTo";
+    return destination(d, r->catalog, get(d, a, "D"), link);
+  }
+  if (named(kind, "GoToR")) {
+    link->action = "GoToR";
+    return remote_target(r, a, link);
+  }
+  if (named(kind, "Named")) {
+    link->action = "Named";
+    Node *name = get(d, a, "N");
+    int last = r->page->count - 1;
+    if (named(name, "FirstPage")) {
+      link->command = "FirstPage";
+      link->page = 0;
+    } else if (named(name, "LastPage")) {
+      link->command = "LastPage";
+      link->page = last;
+    } else if (named(name, "NextPage")) {
+      link->command = "NextPage";
+      link->page = r->current < last ? r->current + 1 : last;
+    } else if (named(name, "PrevPage")) {
+      link->command = "PrevPage";
+      link->page = r->current > 0 ? r->current - 1 : 0;
+    } else {
+      return 0;
+    }
+    return 1;
+  }
+  if (!named(kind, "URI")) {
+    return 0;
+  }
+  link->action = "URI";
+  Node *flag = get(d, a, "IsMap"), *base = get(d, get(d, r->catalog, "URI"), "Base");
+  if (flag && flag->kind != Boolean) {
+    return 0;
+  }
+  link->is_map = flag && flag->number;
+  link->uri = link_uri(get(d, a, "URI"), &r->remaining);
+  return link->uri && (!base || (link->base = link_uri(base, &r->remaining)));
+}
+
+/* Flatten Next in execution order without performing any actions. Track only
+ * the current path: a sibling may legally invoke the same dictionary again. */
+static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
+                         unsigned depth) {
+  PdfPage *page = r->page;
+  if (depth >= 32 || page->link_count >= 1024) {
+    return 0;
+  }
+  if (action) {
+    if (action->kind != Dict) {
+      return 0;
+    }
+    for (unsigned i = 0; i < depth; i++) {
+      if (r->path[i] == action) {
+        return 0;
+      }
+    }
+    r->path[depth] = action;
+  }
+  if (page->link_count == r->capacity) {
+    size_t count = r->capacity ? 2 * r->capacity : 8;
+    PdfLink *links = realloc(page->links, count * sizeof *links);
+    if (!links) {
+      return 0;
+    }
+    page->links = links;
+    r->capacity = count;
+  }
+  PdfLink link = {.annotation = r->annotation,
+                  .page = -1,
+                  .parent = parent,
+                  .new_window = -1,
+                  .highlight = r->highlight,
+                  .action = "Dest"};
+  if (!(action ? action_target(r, action, &link)
+               : destination(r->d, r->catalog, dest, &link))) {
+    clear_link(&link);
+    return 0;
+  }
+  if (link.page >= 0 && !link.filename) {
+    r->current = link.page;
+  }
+  int index = (int)page->link_count;
+  page->links[page->link_count++] = link;
+  Node *raw = raw_field(r->d, action, "Next");
+  if (!raw || raw->kind == Null) {
+    return 1;
+  }
+  Node *next = resolve(r->d, raw);
+  if (!next) {
+    return 0;
+  }
+  if (next->kind != Array) {
+    return link_sequence(r, next, NULL, index, depth + 1);
+  }
+  for (Node *item = next->first; item; item = item->next) {
+    Node *child = resolve(r->d, item);
+    if (!child || !link_sequence(r, child, NULL, index, depth + 1)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void read_link(LinkReader *r, Node *note, int index, int requested) {
+  Document *d = r->d;
   Node *dest = raw_field(d, note, "Dest"), *action = raw_field(d, note, "A");
   if (!dest && !action) {
     return;
   }
-  if (!page->links) {
-    page->links = calloc(page->annotation_count, sizeof *page->links);
-  }
-  PdfLink link = {.annotation = index, .page = -1, .highlight = "I"};
-  if (!page->links || (dest && action)) {
-    goto invalid;
-  }
+  r->current = requested;
+  r->annotation = index;
   Node *h = get(d, note, "H");
-  if (h) {
-    if (named(h, "N")) {
-      link.highlight = "N";
-    } else if (named(h, "O")) {
-      link.highlight = "O";
-    } else if (named(h, "P")) {
-      link.highlight = "P";
-    } else if (!named(h, "I")) {
-      goto invalid;
-    }
+  r->highlight = !h || named(h, "I") ? "I"
+                 : named(h, "N")     ? "N"
+                 : named(h, "O")     ? "O"
+                 : named(h, "P")     ? "P"
+                                     : NULL;
+  if (!r->highlight || (dest && action) ||
+      !link_sequence(r, resolve(d, action), resolve(d, dest), -1, 0)) {
+    r->page->links_complete = 0;
   }
-  if (action) {
-    Node *a = resolve(d, action), *type = get(d, a, "Type"), *kind = get(d, a, "S");
-    if (!a || a->kind != Dict || (type && !named(type, "Action"))) {
-      goto invalid;
-    }
-    if (raw_field(d, a, "Next")) {
-      page->links_complete = 0;
-    }
-    if (named(kind, "GoTo")) {
-      dest = raw_field(d, a, "D");
-    } else if (named(kind, "URI")) {
-      Node *flag = get(d, a, "IsMap"), *base = get(d, get(d, catalog, "URI"), "Base");
-      if (flag && flag->kind != Boolean) {
-        goto invalid;
-      }
-      link.is_map = flag && flag->number;
-      link.uri = link_uri(get(d, a, "URI"), remaining);
-      if (!link.uri) {
-        goto invalid;
-      }
-      if (base && !(link.base = link_uri(base, remaining))) {
-        goto invalid;
-      }
-    } else {
-      goto invalid;
-    }
-  }
-  if (!link.uri && !destination(d, catalog, resolve(d, dest), &link)) {
-    goto invalid;
-  }
-  page->links[page->link_count++] = link;
-  return;
-invalid:
-  free(link.uri);
-  free(link.base);
-  page->links_complete = 0;
 }
 #endif
