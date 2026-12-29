@@ -383,8 +383,20 @@ sort, with −1 for unused fields. Rows stay aligned with the `nameTree` entries
 at the start of `files`. Each cell keeps its prefix separate from the string,
 ISO date, number or null value. File-derived columns use the embedded file’s
 properties. A malformed declaration or a limit violation sets
-`collection.complete` to false. Limits are 64 columns, 16,384 cells and
+`collection.complete` to false. Limits are 64 columns, 16,384 file cells and
 2 MiB of combined input and decoded text for labels, prefixes and values.
+
+`folders` lists the root and its descendants in depth-first order. Each
+`parent` indexes that list, with −1 for the root. `rowFolders` maps file
+rows to folders using the numeric tag in the embedded file key. A value of
+−1 means no folder was resolved. Folder cells follow the same columns as
+files. The reader checks parent links, repeated objects and duplicate IDs,
+and limits traversal to 256 folders and 32 levels.
+
+`colors` holds the five optional portfolio colors as `#rrggbb` strings.
+`splitDirection` and `splitPosition` describe the requested pane layout
+and percentage. An unsplit view ignores the position. The host decides
+how to present these settings. They leave the cover page pixels unchanged.
 
 ### File metadata
 

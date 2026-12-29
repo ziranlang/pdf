@@ -12,7 +12,8 @@ typedef struct {
   unsigned nodes, attempts;
   Node *path[32], *root, *page_node;
   unsigned char *visited;
-  Node *initial;
+  Node *initial, *folder_root;
+  unsigned char *column_index;
   size_t collection_bytes;
 } FileList;
 
@@ -40,6 +41,18 @@ static void pdf_files_clear(PdfPage *page) {
     free(c->cells[i].text);
     free(c->cells[i].prefix);
   }
+  for (size_t i = 0; i < c->folder_count; i++) {
+    PdfCollectionFolder *f = c->folders + i;
+    free(f->name);
+    free(f->description);
+    for (size_t j = 0; f->cells && j < c->columns; j++) {
+      free(f->cells[j].text);
+      free(f->cells[j].prefix);
+    }
+    free(f->cells);
+  }
+  free(c->folders);
+  free(c->row_folders);
   free(c->fields);
   free(c->cells);
 }
@@ -227,6 +240,57 @@ static int collection_sort(Document *d, PdfCollection *c, Node *sort) {
   return 1;
 }
 
+static void collection_layout(FileList *list, Node *dict) {
+  Document *d = list->d;
+  PdfCollection *c = &list->page->collection;
+  Node *split = optional_field(d, dict, "Split", &c->complete);
+  if (split && !collection_dict(d, split, "CollectionSplit")) {
+    c->complete = 0;
+  } else if (split) {
+    Node *dir = optional_field(d, split, "Direction", &c->complete);
+    if (named(dir, "H")) {
+      c->direction = "H";
+    } else if (named(dir, "V")) {
+      c->direction = "V";
+    } else if (named(dir, "N")) {
+      c->direction = "N";
+    } else if (dir) {
+      c->complete = 0;
+    }
+    if (!named(dir, "N")) {
+      Node *pos = optional_field(d, split, "Position", &c->complete);
+      if (numeric(pos) && pos->number >= 0 && pos->number <= 100) {
+        c->position = pos->number;
+      } else if (pos) {
+        c->complete = 0;
+      }
+    }
+  }
+  Node *colors = optional_field(d, dict, "Colors", &c->complete);
+  if (!colors) {
+    return;
+  }
+  if (!collection_dict(d, colors, "CollectionColors")) {
+    c->complete = 0;
+    return;
+  }
+  static const char *const keys[] = {"Background", "CardBackground", "CardBorder",
+                                     "PrimaryText", "SecondaryText"};
+  for (int i = 0; i < 5; i++) {
+    Node *rgb = optional_field(d, colors, keys[i], &c->complete);
+    if (!rgb) {
+      continue;
+    }
+    double v[3];
+    if (rgb->count != 3 || !numbers(d, rgb, v, 3) ||
+        !(v[0] >= 0 && v[0] <= 1 && v[1] >= 0 && v[1] <= 1 && v[2] >= 0 && v[2] <= 1)) {
+      c->complete = 0;
+      continue;
+    }
+    annotation_color(d, rgb, c->colors[i]);
+  }
+}
+
 static void collection_start(FileList *list, Node *raw) {
   Document *d = list->d;
   PdfCollection *c = &list->page->collection;
@@ -235,6 +299,7 @@ static void collection_start(FileList *list, Node *raw) {
     return;
   }
   c->view = "D";
+  c->position = -1;
   c->initial_file = -1;
   c->complete = 1;
   list->collection_bytes = 2097152;
@@ -257,6 +322,8 @@ static void collection_start(FileList *list, Node *raw) {
   } else if (view && !named(view, "D")) {
     c->complete = 0;
   }
+  collection_layout(list, dict);
+  list->folder_root = raw_field(d, dict, "Folders");
   list->initial = optional_field(d, dict, "D", &c->complete);
   Node *schema = optional_field(d, dict, "Schema", &c->complete);
   if (schema && (!collection_dict(d, schema, "CollectionSchema") ||
@@ -318,40 +385,73 @@ static void collection_start(FileList *list, Node *raw) {
   }
 }
 
-static void collection_row(FileList *list, Node *key, Node *spec) {
-  PdfCollection *c = &list->page->collection;
-  Document *d = list->d;
-  size_t row = list->page->file_count - 1;
-  PdfFile *file = list->page->files + row;
-  if (list->initial && list->initial->kind == String &&
-      !compare_key(list->initial, key) && c->initial_file < 0) {
-    c->initial_file = (int)row;
+/* At most 64 schema fields in 128 slots, including collisions. */
+static unsigned column_slot(FileList *list, const char *key) {
+  unsigned h = 2166136261u;
+  /* Unknown item keys can be much longer than any schema key. Bound
+   * hashing independently of their length and compare full keys on a hit. */
+  for (unsigned i = 0; i < 64 && key[i]; i++) {
+    h = (h ^ (unsigned char)key[i]) * 16777619u;
   }
-  if (row != c->rows || (row + 1) * c->columns > 16384) {
-    c->complete = 0;
+  unsigned slot = h & 127;
+  while (list->column_index[slot] &&
+         strcmp(list->page->collection.fields[list->column_index[slot] - 1].key, key)) {
+    slot = (slot + 1) & 127;
+  }
+  return slot;
+}
+
+static void collection_index(FileList *list) {
+  PdfCollection *c = &list->page->collection;
+  if (c->columns < 8) {
     return;
   }
-  if (c->columns && !(row % 16)) {
-    PdfCollectionCell *cells =
-        realloc(c->cells, (row + 16) * c->columns * sizeof *cells);
-    if (!cells) {
-      c->complete = 0;
+  list->column_index = reserve(list->d, 128);
+  if (!list->column_index) {
+    return;
+  }
+  for (size_t i = 0; i < c->columns; i++) {
+    unsigned slot = column_slot(list, c->fields[i].key);
+    if (list->column_index[slot]) {
+      list->column_index = NULL;
       return;
     }
-    c->cells = cells;
+    list->column_index[slot] = (unsigned char)(i + 1);
   }
-  c->rows++;
+}
+
+static void collection_cells(FileList *list, Node *spec, const PdfFile *file,
+                             PdfCollectionCell *cells) {
+  PdfCollection *c = &list->page->collection;
+  Document *d = list->d;
   Node *item = optional_field(d, spec, "CI", &c->complete);
   if (item && !collection_dict(d, item, "CollectionItem")) {
     c->complete = 0;
     item = NULL;
   }
+  /* Map wide item dictionaries to the schema once. Keep the first raw
+   * occurrence and resolve only fields the viewer actually requests. */
+  Node *values[64];
+  int indexed = list->column_index && item && item->count <= 128;
+  if (indexed) {
+    memset(values, 0, c->columns * sizeof *values);
+    for (Node *it = item->first; it; it = it->next) {
+      unsigned slot = column_slot(list, it->key);
+      int index = list->column_index[slot] - 1;
+      if (index >= 0 && !values[index]) {
+        values[index] = it;
+      }
+    }
+  }
   for (size_t i = 0; i < c->columns; i++) {
     PdfCollectionField *f = c->fields + i;
-    PdfCollectionCell *cell = c->cells + row * c->columns + i;
+    PdfCollectionCell *cell = cells + i;
     *cell = (PdfCollectionCell){0};
     const char *type = f->subtype;
     if (!strcmp(type, "Size") || !strcmp(type, "CompressedSize")) {
+      if (!file) {
+        continue;
+      }
       int size = !strcmp(type, "Size") ? file->size : file->encoded_length;
       if (size >= 0) {
         cell->numeric = 1;
@@ -361,17 +461,28 @@ static void collection_row(FileList *list, Node *key, Node *spec) {
     }
     Node *v;
     if (!strcmp(type, "F")) {
-      v = get(d, spec, "UF");
-      if (!v) {
+      v = get(d, spec, file ? "UF" : "Name");
+      if (!v && file) {
         v = get(d, spec, "F");
       }
     } else if (!strcmp(type, "Desc")) {
       v = get(d, spec, "Desc");
     } else if (!strcmp(type, "ModDate") || !strcmp(type, "CreationDate")) {
-      Node *stream = lookup(d, file->stream_number, file->stream_generation);
-      v = get(d, get(d, stream, "Params"), type);
+      Node *source = spec;
+      if (file) {
+        Node *stream = lookup(d, file->stream_number, file->stream_generation);
+        source = get(d, stream, "Params");
+      }
+      v = get(d, source, type);
     } else {
-      v = optional_field(d, item, f->key, &c->complete);
+      if (indexed) {
+        v = resolve(d, values[i]);
+        if (values[i] && !v) {
+          c->complete = 0;
+        }
+      } else {
+        v = optional_field(d, item, f->key, &c->complete);
+      }
       if (v && v->kind == Dict) {
         if (!collection_dict(d, v, "CollectionSubitem")) {
           c->complete = 0;
@@ -408,6 +519,136 @@ static void collection_row(FileList *list, Node *key, Node *spec) {
       cell->text = collection_text(list, v);
     }
   }
+}
+
+/* Follow indirect siblings iteratively. Parent links must lead back to the
+ * current owner, and the same object or ID cannot enter the tree twice. */
+static int collection_folders(FileList *list, Node *ref, Node *owner, int parent,
+                              int depth) {
+  Document *d = list->d;
+  PdfCollection *c = &list->page->collection;
+  while (ref && ref->kind != Null) {
+    Node *node = resolve(d, ref);
+    if (node && node->kind == Null) {
+      break;
+    }
+    if (depth >= 32 || c->folder_count >= 256 || ref->kind != Reference ||
+        !collection_dict(d, node, "Folder") ||
+        !matches_reference(d, node, "Parent", owner)) {
+      return 0;
+    }
+    int id = whole(get(d, node, "ID"), -1);
+    if (id < 0) {
+      return 0;
+    }
+    for (size_t i = 0; i < c->folder_count; i++) {
+      if (c->folders[i].id == id || c->folders[i].object_number == node->id) {
+        return 0;
+      }
+    }
+    if (!(c->folder_count % 16)) {
+      PdfCollectionFolder *folders =
+          realloc(c->folders, (c->folder_count + 16) * sizeof *folders);
+      if (!folders) {
+        return 0;
+      }
+      c->folders = folders;
+    }
+    char *name = collection_text(list, get(d, node, "Name"));
+    if (!name) {
+      return 0;
+    }
+    int index = (int)c->folder_count++;
+    PdfCollectionFolder *folder = c->folders + index;
+    *folder = (PdfCollectionFolder){
+        .id = id, .parent = parent, .object_number = node->id, .name = name};
+    Node *desc = optional_field(d, node, "Desc", &c->complete);
+    if (desc) {
+      folder->description = collection_text(list, desc);
+    }
+    if (!metadata_date(optional_field(d, node, "CreationDate", &c->complete),
+                       folder->created)) {
+      c->complete = 0;
+    }
+    if (!metadata_date(optional_field(d, node, "ModDate", &c->complete),
+                       folder->modified)) {
+      c->complete = 0;
+    }
+    if (c->columns) {
+      folder->cells = calloc(c->columns, sizeof *folder->cells);
+      if (!folder->cells) {
+        c->folder_count--;
+        free(folder->name);
+        free(folder->description);
+        return 0;
+      }
+    }
+    collection_cells(list, node, NULL, folder->cells);
+    Node *child = raw_field(d, node, "Child");
+    if (child && !collection_folders(list, child, node, index, depth + 1)) {
+      c->complete = 0;
+    }
+    ref = raw_field(d, node, "Next");
+    if (!owner && ref && ref->kind != Null) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* The folder tag is part of the decoded name-tree key, independent of UF. */
+static int collection_parent(const PdfCollection *c, const char *key) {
+  if (!key || *key++ != '<' || *key < '0' || *key > '9') {
+    return -1;
+  }
+  int id = 0;
+  while (*key >= '0' && *key <= '9') {
+    int digit = *key++ - '0';
+    if (id > (2147483647 - digit) / 10) {
+      return -1;
+    }
+    id = id * 10 + digit;
+  }
+  if (*key != '>' || !key[1]) {
+    return -1;
+  }
+  for (size_t i = 0; i < c->folder_count; i++) {
+    if (c->folders[i].id == id) {
+      return (int)i;
+    }
+  }
+  return -1;
+}
+
+static void collection_row(FileList *list, Node *key, Node *spec) {
+  PdfCollection *c = &list->page->collection;
+  size_t row = list->page->file_count - 1;
+  PdfFile *file = list->page->files + row;
+  if (list->initial && list->initial->kind == String &&
+      !compare_key(list->initial, key) && c->initial_file < 0) {
+    c->initial_file = (int)row;
+  }
+  if (row != c->rows || (row + 1) * c->columns > 16384) {
+    c->complete = 0;
+    return;
+  }
+  if (c->columns && !(row % 16)) {
+    PdfCollectionCell *cells =
+        realloc(c->cells, (row + 16) * c->columns * sizeof *cells);
+    if (!cells) {
+      c->complete = 0;
+      return;
+    }
+    c->cells = cells;
+  }
+  if (c->row_folders) {
+    c->row_folders[row] = collection_parent(c, file->key);
+    if (c->row_folders[row] < 0) {
+      c->complete = 0;
+    }
+  }
+  c->rows++;
+  collection_cells(list, spec, file, c->columns ? c->cells + row * c->columns : NULL);
 }
 
 static void named_files(FileList *list, Node *tree, unsigned depth) {
@@ -613,6 +854,17 @@ static void pdf_files(FileList *list, Document *d, Node *catalog, Node *owner,
   Node *collection = raw_field(d, catalog, "Collection");
   if (collection) {
     collection_start(list, collection);
+    collection_index(list);
+    if (list->folder_root) {
+      PdfCollection *c = &page->collection;
+      if (!collection_folders(list, list->folder_root, NULL, -1, 0)) {
+        c->complete = 0;
+      }
+      if (c->folder_count &&
+          !(c->row_folders = malloc(1024 * sizeof *c->row_folders))) {
+        c->complete = 0;
+      }
+    }
   }
   Node *tree = raw_field(d, directory, "EmbeddedFiles");
   if (tree && tree->kind != Null) {

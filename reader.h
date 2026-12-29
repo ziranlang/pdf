@@ -157,6 +157,19 @@ typedef struct {
 } PdfCollectionCell;
 
 typedef struct {
+  int id, parent, object_number;
+  char *name, *description;
+  char created[26], modified[26];
+  PdfCollectionCell *cells;
+} PdfCollectionFolder;
+
+typedef struct {
+  PdfCollectionFolder *folders;
+  size_t folder_count;
+  int *row_folders;
+  char colors[5][8];
+  const char *direction;
+  double position;
   const char *view;
   int initial_file, complete;
   PdfCollectionField *fields;

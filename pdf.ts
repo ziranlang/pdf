@@ -503,13 +503,42 @@ export interface PdfCollectionField {
   ascending: boolean;
 }
 
+export interface PdfCollectionCell {
+  value: string | number | null;
+  prefix: string | null;
+}
+
+export interface PdfCollectionFolder {
+  id: number;
+  /** Index in folders, or -1 for the root. */
+  parent: number;
+  name: string;
+  description: string | null;
+  created: string | null;
+  modified: string | null;
+  cells: PdfCollectionCell[];
+}
+
 export interface PdfCollection {
+  folders: PdfCollectionFolder[];
+  /** Folder index for each row, or -1 when unassigned. */
+  rowFolders: number[];
+  splitDirection: "H" | "V" | "N" | null;
+  /** Percentage, omitted for an unsplit view. */
+  splitPosition: number | null;
+  colors: {
+    background: string | null;
+    cardBackground: string | null;
+    cardBorder: string | null;
+    primaryText: string | null;
+    secondaryText: string | null;
+  };
   view: "D" | "T" | "H" | "C";
   /** Index into files or -1 when the cover page is displayed. */
   initialFile: number;
   fields: PdfCollectionField[];
   /** Rows follow the embedded name tree. Columns follow fields. */
-  rows: { value: string | number | null; prefix: string | null }[][];
+  rows: PdfCollectionCell[][];
   complete: boolean;
 }
 

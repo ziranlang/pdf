@@ -111,6 +111,24 @@ static int integer(ZxRuntime *r, ZxValue object, const char *key) {
              : -1;
 }
 
+static ZxValue collection_values_row(ZxRuntime *r, const PdfCollectionCell *cells,
+                                     size_t count, ZxValue *keys) {
+  ZxValue row = zx_array(r, NULL, 0);
+  for (size_t j = 0; j < count; j++) {
+    const PdfCollectionCell *cell = cells + j;
+    ZxValue values[] = {cell->numeric ? zx_number(cell->number)
+                        : cell->text  ? zx_utf8(r, cell->text)
+                                      : zx_null(),
+                        cell->prefix ? zx_utf8(r, cell->prefix) : zx_null()};
+    zx_set(r, row, zx_number(j), zx_object(r, keys, values, 2));
+  }
+  return row;
+}
+
+static ZxValue collection_optional_text(ZxRuntime *r, const char *s) {
+  return s && *s ? zx_utf8(r, s) : zx_null();
+}
+
 static ZxValue collection_values(ZxRuntime *r, const PdfCollection *c) {
   if (!c->view) {
     return zx_null();
@@ -130,22 +148,51 @@ static ZxValue collection_values(ZxRuntime *r, const PdfCollection *c) {
            zx_object(r, names, values, sizeof names / sizeof *names));
   }
   ZxValue keys[] = {zx_utf8(r, "value"), zx_utf8(r, "prefix")};
+  ZxValue parents = zx_array(r, NULL, 0), folders = zx_array(r, NULL, 0);
   for (size_t i = 0; i < c->rows; i++) {
-    ZxValue row = zx_array(r, NULL, 0);
-    for (size_t j = 0; j < c->columns; j++) {
-      const PdfCollectionCell *cell = c->cells + i * c->columns + j;
-      ZxValue values[] = {cell->numeric ? zx_number(cell->number)
-                          : cell->text  ? zx_utf8(r, cell->text)
-                                        : zx_null(),
-                          cell->prefix ? zx_utf8(r, cell->prefix) : zx_null()};
-      zx_set(r, row, zx_number(j), zx_object(r, keys, values, 2));
-    }
-    zx_set(r, rows, zx_number(i), row);
+    const PdfCollectionCell *cells = c->columns ? c->cells + i * c->columns : NULL;
+    zx_set(r, rows, zx_number(i), collection_values_row(r, cells, c->columns, keys));
+    zx_set(r, parents, zx_number(i),
+           zx_number(c->row_folders ? c->row_folders[i] : -1));
   }
-  ZxValue top[] = {zx_utf8(r, "view"), zx_utf8(r, "initialFile"), zx_utf8(r, "fields"),
-                   zx_utf8(r, "rows"), zx_utf8(r, "complete")};
-  ZxValue values[] = {zx_utf8(r, c->view), zx_number(c->initial_file), fields, rows,
-                      zx_boolean(c->complete)};
+  ZxValue folder_keys[] = {zx_utf8(r, "id"),      zx_utf8(r, "parent"),
+                           zx_utf8(r, "name"),    zx_utf8(r, "description"),
+                           zx_utf8(r, "created"), zx_utf8(r, "modified"),
+                           zx_utf8(r, "cells")};
+  for (size_t i = 0; i < c->folder_count; i++) {
+    const PdfCollectionFolder *f = c->folders + i;
+    ZxValue data[] = {zx_number(f->id),
+                      zx_number(f->parent),
+                      zx_utf8(r, f->name),
+                      f->description ? zx_utf8(r, f->description) : zx_null(),
+                      collection_optional_text(r, f->created),
+                      collection_optional_text(r, f->modified),
+                      collection_values_row(r, f->cells, c->columns, keys)};
+    zx_set(r, folders, zx_number(i),
+           zx_object(r, folder_keys, data, sizeof data / sizeof *data));
+  }
+  ZxValue color_keys[] = {zx_utf8(r, "background"), zx_utf8(r, "cardBackground"),
+                          zx_utf8(r, "cardBorder"), zx_utf8(r, "primaryText"),
+                          zx_utf8(r, "secondaryText")};
+  ZxValue colors[5];
+  for (int i = 0; i < 5; i++) {
+    colors[i] = collection_optional_text(r, c->colors[i]);
+  }
+  ZxValue top[] = {zx_utf8(r, "view"),           zx_utf8(r, "initialFile"),
+                   zx_utf8(r, "fields"),         zx_utf8(r, "rows"),
+                   zx_utf8(r, "complete"),       zx_utf8(r, "folders"),
+                   zx_utf8(r, "rowFolders"),     zx_utf8(r, "colors"),
+                   zx_utf8(r, "splitDirection"), zx_utf8(r, "splitPosition")};
+  ZxValue values[] = {zx_utf8(r, c->view),
+                      zx_number(c->initial_file),
+                      fields,
+                      rows,
+                      zx_boolean(c->complete),
+                      folders,
+                      parents,
+                      zx_object(r, color_keys, colors, 5),
+                      collection_optional_text(r, c->direction),
+                      c->position < 0 ? zx_null() : zx_number(c->position)};
   return zx_object(r, top, values, sizeof top / sizeof *top);
 }
 
