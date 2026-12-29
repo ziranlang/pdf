@@ -35,7 +35,8 @@ struct Node {
   int id, gen, count;
   double number;
   char *key, *str;
-  size_t len;
+  /* Strings are bounded by the 64 MiB allocation limit. */
+  uint32_t len, key_mask;
   Node *first, *next;
   Cursor bytes, decoded;
 };
@@ -227,6 +228,47 @@ static Node *literal(Document *d, Cursor *c, Node *v, int hex) {
   return v;
 }
 
+/* Index decoded names. Collisions only cause an ordinary exact lookup.
+ * Include the second byte to distinguish common pairs such as Ff and FT. */
+static uint32_t key_bit(const char *key) {
+  const unsigned char *p = (const unsigned char *)key;
+  unsigned hash = p[0] ? p[0] * 13u + p[1] : 0;
+  return UINT32_C(1) << (hash & 31);
+}
+
+/* Dictionary keys need the same escape decoding as name objects, but only
+ * their string is retained. Avoid allocating a throwaway Node for each key. */
+static char *parse_name(Document *d, Cursor *c, uint32_t *length) {
+  const unsigned char *p = ++c->p;
+  while (c->p < c->end && !delim(*c->p)) {
+    c->p++;
+  }
+  size_t n = c->p - p;
+  if (n > 65536) {
+    return NULL;
+  }
+  char *text = reserve(d, n + 1);
+  if (!text) {
+    return NULL;
+  }
+  uint32_t used = 0;
+  while (p < c->p) {
+    int b = *p++;
+    if (b == '#' && c->p - p >= 2 && hexval(p[0]) >= 0 && hexval(p[1]) >= 0) {
+      b = 16 * hexval(p[0]) + hexval(p[1]);
+      p += 2;
+    }
+    if (!b) {
+      return NULL;
+    }
+    text[used++] = (char)b;
+  }
+  if (length) {
+    *length = used;
+  }
+  return text;
+}
+
 static Node *parse(Document *d, Cursor *c, int depth, int content) {
   skip(c);
   if (c->p == c->end || depth > 48 || ++d->work > 2000000) {
@@ -254,17 +296,19 @@ static Node *parse(Document *d, Cursor *c, int depth, int content) {
         c->p += 2;
         break;
       }
-      Node *k = NULL;
+      char *key = NULL;
       if (v->kind == Dict) {
-        if (*c->p != '/' || !(k = parse(d, c, depth + 1, content))) {
+        if (*c->p != '/' || depth >= 48 || ++d->work > 2000000 ||
+            !(key = parse_name(d, c, NULL))) {
           return NULL;
         }
+        v->key_mask |= key_bit(key);
       }
       Node *item = parse(d, c, depth + 1, content);
       if (!item) {
         return NULL;
       }
-      item->key = k ? k->str : NULL;
+      item->key = key;
       *tail = item;
       tail = &item->next;
       v->count++;
@@ -275,34 +319,17 @@ static Node *parse(Document *d, Cursor *c, int depth, int content) {
     return literal(d, c, v, ch == '<');
   }
   if (ch == '/') {
-    c->p++;
+    v->kind = Name;
+    v->str = parse_name(d, c, &v->len);
+    return v->str ? v : NULL;
   }
   const unsigned char *p = c->p;
   while (c->p < c->end && !delim(*c->p)) {
     c->p++;
   }
   size_t n = c->p - p;
-  if (n > 65536 || (!n && ch != '/')) {
+  if (n > 65536 || !n) {
     return NULL;
-  }
-  if (ch == '/') {
-    v->kind = Name;
-    v->str = reserve(d, n + 1);
-    if (!v->str) {
-      return NULL;
-    }
-    while (p < c->p) {
-      int b = *p++;
-      if (b == '#' && c->p - p >= 2 && hexval(p[0]) >= 0 && hexval(p[1]) >= 0) {
-        b = 16 * hexval(p[0]) + hexval(p[1]);
-        p += 2;
-      }
-      if (!b) {
-        return NULL;
-      }
-      v->str[v->len++] = (char)b;
-    }
-    return v;
   }
   if (n == 4 && !memcmp(p, "null", 4)) {
     return v;
@@ -387,6 +414,13 @@ static Node *resolve(Document *d, Node *n) {
 
 static Node *raw_field(Document *d, Node *obj, const char *key) {
   if (!obj || (obj->kind != Dict && obj->kind != Stream) || !key) {
+    return NULL;
+  }
+  if (!(obj->key_mask & key_bit(key))) {
+    /* Preserve the existing work limit for unsuccessful searches. */
+    if ((d->work += obj->count) > 5000000) {
+      d->error = 1;
+    }
     return NULL;
   }
   for (Node *v = obj->first; v; v = v->next) {
