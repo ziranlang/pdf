@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Extract replacement text from PDF marked content and its linked structure elements.
 - Read logical PDF page labels with Unicode prefixes and decimal, Roman or alphabetic numbering.
 - List PDF attachment and associated file metadata for documents, pages, annotations, forms and images.
 - Read PDF comment threads, popup links, rich text, review states and annotation styling. Fit transformed appearances to their rectangles.

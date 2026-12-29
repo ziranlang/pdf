@@ -69,8 +69,17 @@ non-isolated outer blend modes other than Normal remain limited.
 Optional content uses the catalog default configuration, registered groups,
 ON and OFF overrides, all four membership policies and nested visibility
 expressions up to depth 32. Hidden text still advances but is excluded from
-extracted page text. Usage-based automatic changes and interactive layer
-switching are outside this reader.
+extracted page text. Interactive layer switching is outside this reader.
+
+Text extraction honors `ActualText` in inline or named marked-content
+properties. For tagged content, the reader uses the page or form's
+`StructParents` key and local marked-content ID to locate a direct structure
+parent and verify its page and stream references. A matching element's
+replacement appears once per page. An explicit marked-content replacement
+wins over the structure lookup and covers nested forms and tags. Glyphs and
+advances are unchanged. This preserves content order and does not reconstruct
+logical reading order or apply replacements from more distant ancestors.
+
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device

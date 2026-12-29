@@ -27,6 +27,8 @@
       "annotations.h",
       "files.h",
       "labels.h",
+      "number_tree.h",
+      "marked.h",
       "dictionary.h",
       "objects.h",
       "object_model.inc",

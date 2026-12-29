@@ -83,7 +83,7 @@ static int page_tree(Document *d, Node *node, int *index, PageInfo inherited,
 
 typedef struct {
   double gamma[3], linear[3][3];
-  int lab;
+  int lab, gray;
   double limits[6];
 } Calibration;
 
@@ -150,6 +150,8 @@ typedef struct {
   size_t used, capacity;
   int depth, masking;
   FileList files;
+  Node *catalog, *page;
+  unsigned char *replaced;
   Node *mask_forms[12];
   SoftMask *masks;
   size_t pixels;
@@ -170,6 +172,10 @@ typedef struct {
   State s;
   State saved[48];
   int level, clip, hidden;
+  int marked, replacement, indexed;
+  Node *form;
+  Node **parents;
+  int parent_count;
   cairo_matrix_t line, text;
   cairo_path_t *letters;
 } Painter;
@@ -599,6 +605,7 @@ static int calibration(Document *d, Node *space, Palette *palette) {
     return 0;
   }
   cal->lab = lab;
+  cal->gray = n == 1;
   memcpy(cal->limits, limits, sizeof limits);
   memcpy(cal->gamma, gamma, sizeof gamma);
   palette->cal = cal;
@@ -650,7 +657,13 @@ static double lab_inverse(double t) {
   return t > 6. / 29 ? t * t * t : (108. / 841) * (t - 4. / 29);
 }
 
-static void calibrated_color(Color *c, const Calibration *cal, double *v, int n) {
+/* The calibrated space determines sample width, even when the source is
+ * an index or tint. CalGray has one component. Lab and CalRGB have three. */
+static void calibrated_color(Color *c, const Calibration *cal, const double *v) {
+  if (cal->gray) {
+    c->rgb[0] = c->rgb[1] = c->rgb[2] = srgb(pow(unit(v[0]), cal->gamma[0]));
+    return;
+  }
   double input[3];
   if (cal->lab) {
     const double *r = cal->limits;
@@ -661,13 +674,9 @@ static void calibrated_color(Color *c, const Calibration *cal, double *v, int n)
     input[1] = lab_inverse(y);
     input[2] = lab_inverse(y - b / 200);
   } else {
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < 3; i++) {
       input[i] = pow(unit(v[i]), cal->gamma[i]);
     }
-  }
-  if (n == 1) {
-    c->rgb[0] = c->rgb[1] = c->rgb[2] = srgb(input[0]);
-    return;
   }
   for (int j = 0; j < 3; j++) {
     const double *row = cal->linear[j];
@@ -1083,7 +1092,7 @@ static void tint_color(Color *c, const PdfFunction *t, double sample) {
   double v[4];
   evaluate_function(t, unit(sample), v);
   if (t->cal) {
-    calibrated_color(c, t->cal, v, t->channels);
+    calibrated_color(c, t->cal, v);
   } else {
     color(c, v, t->channels);
   }
@@ -1153,16 +1162,23 @@ static int color_space(Painter *p, Node *space, Palette *palette, int inline_ima
 static void indexed_color(Color *c, Palette palette, double index) {
   int entry = (int)round(fmin(palette.high, fmax(0, index)));
   const unsigned char *bytes = palette.bytes + entry * palette.channels;
-  double samples[4];
-  for (int i = 0; i < palette.channels; i++) {
-    samples[i] = bytes[i] / 255.;
-    if (palette.cal && palette.cal->lab) {
-      const double *r = palette.cal->limits + 2 * i;
-      samples[i] = r[0] + samples[i] * (r[1] - r[0]);
+  /* Only Gray, RGB, Lab and CMYK bases reach this lookup. Read exactly
+   * the channels belonging to this entry, including the last palette row. */
+  double samples[4] = {bytes[0] / 255.};
+  if (palette.channels >= 3) {
+    samples[1] = bytes[1] / 255.;
+    samples[2] = bytes[2] / 255.;
+    if (palette.channels == 4) {
+      samples[3] = bytes[3] / 255.;
+    } else if (palette.cal && palette.cal->lab) {
+      for (int i = 0; i < 3; i++) {
+        const double *r = palette.cal->limits + 2 * i;
+        samples[i] = r[0] + samples[i] * (r[1] - r[0]);
+      }
     }
   }
   if (palette.cal) {
-    calibrated_color(c, palette.cal, samples, palette.channels);
+    calibrated_color(c, palette.cal, samples);
   } else {
     color(c, samples, palette.channels);
   }
@@ -1431,7 +1447,7 @@ static void gradient_color(Gradient *g, double pos, double *values, int channels
   if (g->space.tint) {
     tint_color(&stop, g->space.tint, values[0]);
   } else if (g->space.cal) {
-    calibrated_color(&stop, g->space.cal, values, channels);
+    calibrated_color(&stop, g->space.cal, values);
   } else {
     color(&stop, values, channels);
   }
@@ -2049,7 +2065,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       } else if (palette.tint) {
         tint_color(&c, palette.tint, decoded);
       } else {
-        calibrated_color(&c, palette.cal, &decoded, 1);
+        calibrated_color(&c, palette.cal, &decoded);
       }
       int hidden = masked && s >= bounds[0] && s <= bounds[1];
       pixels[s] = hidden ? 0 : opaque_pixel(&c);
@@ -2136,7 +2152,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       } else if (palette.tint) {
         tint_color(&c, palette.tint, samples[0]);
       } else if (palette.cal) {
-        calibrated_color(&c, palette.cal, samples, n);
+        calibrated_color(&c, palette.cal, samples);
       } else {
         color(&c, samples, n);
       }
@@ -2332,6 +2348,8 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
     graphics_files(&canvas->files, s);
   }
   child->canvas = canvas;
+  child->form = s;
+  child->replacement = p->replacement ? -1 : 0;
   child->s = p->s;
   child->gray = p->gray;
   child->knockout = p->knockout;
@@ -2553,6 +2571,8 @@ static void append_text(Canvas *canvas, const char *s) {
   canvas->used += n;
 }
 
+#include "marked.h"
+
 static void move_text(Painter *p, double x, double y) {
   cairo_matrix_translate(&p->line, x, y);
   p->text = p->line;
@@ -2604,7 +2624,7 @@ static void show_text(Painter *p, Node *v) {
     d->error = 1;
     return;
   }
-  if (!canvas->masking && !p->hidden) {
+  if (!canvas->masking && !p->hidden && !p->replacement) {
     append_text(canvas, str);
   }
   free(str);
@@ -2699,19 +2719,15 @@ static void commands(Painter *p, Cursor c) {
     /* Hidden sequences still update paths, graphics state and text advance.
      * Count nested tags until the matching EMC, independently of q/Q. */
     if (IS("BDC") || IS("BMC")) {
-      if (p->hidden) {
-        p->hidden++;
-      } else if (IS("BDC") && n == 2 && named(arg, "OC")) {
-        Node *property = args[1];
-        if (property->kind == Name) {
-          property = get(d, get(d, p->resources, "Properties"), property->str);
-        }
-        p->hidden = !visible(p->canvas, property);
-      }
-    } else if (IS("EMC")) {
+      begin_marked(p, arg, IS("BDC") && n == 2 ? args[1] : NULL);
+    } else if (IS("EMC") && p->marked) {
       if (p->hidden) {
         p->hidden--;
       }
+      if (p->replacement == p->marked) {
+        p->replacement = 0;
+      }
+      p->marked--;
     } else if (IS("q")) {
       if (p->level == 48) {
         d->error = 1;
@@ -2783,7 +2799,7 @@ static void commands(Painter *p, Cursor c) {
         } else if ((*op == 's' || *op == 'S') && col->palette.tint) {
           tint_color(col, col->palette.tint, a[0]);
         } else if ((*op == 's' || *op == 'S') && col->palette.cal) {
-          calibrated_color(col, col->palette.cal, a, n);
+          calibrated_color(col, col->palette.cal, a);
         } else {
           col->palette = (Palette){0};
           color(col, a, n);
@@ -2966,7 +2982,8 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   }
   cairo_translate(cr, -box[0], -box[1]);
   cairo_set_line_width(cr, 1);
-  Canvas canvas = {.d = d, .cr = cr, .view = view};
+  Canvas canvas = {
+      .d = d, .cr = cr, .view = view, .catalog = catalog, .page = info.page};
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, info.page, notes, page);
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);
@@ -3004,6 +3021,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   }
   cairo_restore(cr);
   p.s = initial;
+  p.replacement = p.marked = p.hidden = 0;
   cairo_new_path(cr);
   appearances(&p, notes);
   if (canvas.gradient) {
