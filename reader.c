@@ -2843,6 +2843,25 @@ static void commands(Painter *p, Cursor c) {
   }
 }
 
+/* PDF 1.7 algorithm 8.1 fits the upright bounds of the transformed
+ * appearance to Rect. nested() subsequently applies the form matrix once. */
+static int appearance_bounds(Document *d, Node *form, double *bounds) {
+  double box[4], m[6] = {1, 0, 0, 1, 0, 0};
+  Node *transform = get(d, form, "Matrix");
+  if (!numbers(d, get(d, form, "BBox"), box, 4) ||
+      (transform && transform->kind != Null && !numbers(d, transform, m, 6)) ||
+      m[0] * m[3] == m[1] * m[2] || box[0] == box[2] || box[1] == box[3]) {
+    return 0;
+  }
+  for (int axis = 0; axis < 2; ++axis) {
+    double x0 = m[axis] * box[0], x1 = m[axis] * box[2];
+    double y0 = m[axis + 2] * box[1], y1 = m[axis + 2] * box[3];
+    bounds[axis] = fmin(x0, x1) + fmin(y0, y1) + m[axis + 4];
+    bounds[axis + 2] = fmax(x0, x1) + fmax(y0, y1) + m[axis + 4];
+  }
+  return bounds[2] > bounds[0] && bounds[3] > bounds[1];
+}
+
 static void appearances(Painter *p, Node *list) {
   if (!list || list->kind != Array) {
     return;
@@ -2867,15 +2886,14 @@ static void appearances(Painter *p, Node *list) {
       continue;
     }
     double r[4], box[4];
-    if (!numbers(d, get(d, note, "Rect"), r, 4) ||
-        !numbers(d, get(d, s, "BBox"), box, 4) || box[2] <= box[0] ||
-        box[3] <= box[1] || r[2] <= r[0] || r[3] <= r[1]) {
+    if (!numbers(d, get(d, note, "Rect"), r, 4) || !appearance_bounds(d, s, box) ||
+        r[2] == r[0] || r[3] == r[1]) {
       continue;
     }
     cairo_save(cr);
-    cairo_translate(cr, r[0], r[1]);
-    cairo_scale(cr, (r[2] - r[0]) / (box[2] - box[0]),
-                (r[3] - r[1]) / (box[3] - box[1]));
+    cairo_translate(cr, fmin(r[0], r[2]), fmin(r[1], r[3]));
+    cairo_scale(cr, fabs(r[2] - r[0]) / (box[2] - box[0]),
+                fabs(r[3] - r[1]) / (box[3] - box[1]));
     cairo_translate(cr, -box[0], -box[1]);
     nested(p, s, get(d, s, "Resources"), 1);
     cairo_restore(cr);
