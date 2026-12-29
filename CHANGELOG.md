@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Render free-form and lattice triangle gradients in charts and illustrations.
+- Render triangle, Coons and tensor-product mesh gradients in charts and illustrations.
 - Read document capability requirements, penalties and handler declarations without executing scripts.
 - Read page and document output conditions, embedded ICC headers and external profile references.
 - Read map boundaries, geographic control points and projected coordinates in PDF viewports.

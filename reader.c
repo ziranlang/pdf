@@ -1709,7 +1709,7 @@ typedef struct {
   unsigned char *replaced;
   Node *mask_forms[12];
   SoftMask *masks;
-  size_t pixels, mesh_work;
+  size_t pixels, mesh_work, patch_cells, patch_count;
   unsigned char *layers;
   Node *intent;
   const PdfView *view;
@@ -3417,6 +3417,197 @@ static int mesh_width(int bits) {
   return bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 12 || bits == 16;
 }
 
+typedef struct {
+  double xy[2][16], color[4][4];
+} MeshPatch;
+
+typedef struct {
+  int points, coord, comp, flags, inputs;
+  const double *decode, *scale;
+  const cairo_matrix_t *matrix;
+} PatchFormat;
+
+/* PDF walks the perimeter first, then the four interior poles. Store
+ * columns consecutively so the low index is the vertical parameter v. */
+static int read_patch(Cursor *data, const PatchFormat *f, MeshPatch *out,
+                      const MeshPatch *prev) {
+  static const int order[] = {0, 1, 2, 3, 7, 11, 15, 14, 13, 12, 8, 4, 5, 6, 10, 9};
+  int flag = packed_bits(data->p, 0, f->flags) & 3;
+  if (flag && !prev) {
+    return 0;
+  }
+  int first = flag ? 4 : 0, corner = flag ? 2 : 0;
+  int bytes = (f->flags + 2 * f->coord * (f->points - first) +
+               f->comp * f->inputs * (4 - corner) + 7) /
+              8;
+  if (data->end - data->p < bytes) {
+    return 0;
+  }
+  if (flag) {
+    for (int j = 0; j < 4; j++) {
+      int source = order[(3 * flag + j) % 12];
+      for (int k = 0; k < 2; k++) {
+        out->xy[k][j] = prev->xy[k][source];
+      }
+    }
+    for (int j = 0; j < 2; j++) {
+      memcpy(out->color[j], prev->color[(flag + j) % 4], sizeof out->color[j]);
+    }
+  }
+  int bit = f->flags;
+  for (int i = first; i < f->points; i++) {
+    int j = order[i];
+    for (int k = 0; k < 2; k++) {
+      out->xy[k][j] =
+          f->decode[2 * k] + f->scale[k] * packed_bits(data->p, bit, f->coord);
+      bit += f->coord;
+    }
+    cairo_matrix_transform_point(f->matrix, &out->xy[0][j], &out->xy[1][j]);
+    if (!isfinite(out->xy[0][j]) || !isfinite(out->xy[1][j])) {
+      return 0;
+    }
+  }
+  for (int i = corner; i < 4; i++) {
+    for (int k = 0; k < f->inputs; k++) {
+      out->color[i][k] =
+          f->decode[4 + 2 * k] + f->scale[k + 2] * packed_bits(data->p, bit, f->comp);
+      if (!isfinite(out->color[i][k])) {
+        return 0;
+      }
+      bit += f->comp;
+    }
+  }
+  data->p += bytes;
+  /* Elevate the two ruled surfaces and subtract their bilinear corner
+   * blend. This gives the Coons surface in the same bicubic basis as Type 7. */
+  if (f->points == 12) {
+    for (int k = 0; k < 2; k++) {
+      double *p = out->xy[k];
+      for (int i = 1; i <= 2; i++) {
+        for (int j = 1; j <= 2; j++) {
+          double u = i / 3., v = j / 3.;
+          double bottom = (1 - u) * p[0] + u * p[12], top = (1 - u) * p[3] + u * p[15];
+          p[4 * i + j] = (1 - u) * p[j] + u * p[12 + j] +
+                         (1 - v) * (p[4 * i] - bottom) + v * (p[4 * i + 3] - top);
+        }
+      }
+    }
+  }
+  return 1;
+}
+
+/* Second differences bound the curvature in device space. A common dyadic
+ * grid keeps the subdivision points identical on adjacent curved edges. */
+static int patch_steps(const MeshPatch *patch, int inputs) {
+  double change = 0;
+  for (int k = 0; k < 2; k++) {
+    const double *p = patch->xy[k];
+    for (int i = 0; i < 16; i++) {
+      if (i % 4 < 2) {
+        change = fmax(change, fabs(p[i] - 2 * p[i + 1] + p[i + 2]));
+      }
+      if (i < 8) {
+        change = fmax(change, fabs(p[i] - 2 * p[i + 4] + p[i + 8]));
+      }
+      if (i % 4 < 3 && i < 12) {
+        change = fmax(change, fabs(p[i] - p[i + 1] - p[i + 4] + p[i + 5]));
+      }
+    }
+  }
+  double cost = 32 * change;
+  for (int k = 0; k < inputs; k++) {
+    cost = fmax(cost, 512 * fabs(patch->color[0][k] - patch->color[1][k] +
+                                 patch->color[2][k] - patch->color[3][k]));
+  }
+  int n = 1;
+  while (n < 256 && n * n < cost) {
+    n *= 2;
+  }
+  return n;
+}
+
+static void cubic_basis(double t, double b[4]) {
+  double s = 1 - t;
+  b[0] = s * s * s;
+  b[1] = 3 * s * s * t;
+  b[2] = 3 * s * t * t;
+  b[3] = t * t * t;
+}
+
+static double cubic_value(const double *p, const double *b) {
+  return (p[0] * b[0] + p[3] * b[3]) + (p[1] * b[1] + p[2] * b[2]);
+}
+
+static int draw_patch(TriangleMesh *m, const MeshPatch *patch, int n,
+                      MeshVertex *rows) {
+  /* Later v rows and then later u columns cover earlier folds. */
+  for (int j = 0; j <= n; j++) {
+    MeshVertex *curr = rows + (j % 2) * (n + 1), *prev = rows + ((j + 1) % 2) * (n + 1);
+    double v = (double)j / n, b[4], p[2][4], left[4], right[4];
+    cubic_basis(v, b);
+    for (int k = 0; k < 2; k++) {
+      for (int i = 0; i < 4; i++) {
+        p[k][i] = cubic_value(patch->xy[k] + 4 * i, b);
+      }
+    }
+    for (int k = 0; k < m->inputs; k++) {
+      left[k] = (1 - v) * patch->color[0][k] + v * patch->color[1][k];
+      right[k] = (1 - v) * patch->color[3][k] + v * patch->color[2][k];
+    }
+    for (int i = 0; i <= n; i++) {
+      double u = (double)i / n;
+      cubic_basis(u, b);
+      curr[i].x = cubic_value(p[0], b);
+      curr[i].y = cubic_value(p[1], b);
+      for (int k = 0; k < m->inputs; k++) {
+        curr[i].value[k] = (1 - u) * left[k] + u * right[k];
+      }
+      if (i && j &&
+          (!mesh_triangle(m, prev + i - 1, prev + i, curr + i - 1) ||
+           !mesh_triangle(m, curr + i - 1, prev + i, curr + i))) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+static int patch_mesh(TriangleMesh *m, Cursor data, const PatchFormat *f) {
+  Canvas *canvas = m->canvas;
+  MeshPatch pair[2] = {0};
+  int count = 0, steps = 1;
+  Cursor scan = data;
+  while (scan.p < scan.end) {
+    MeshPatch *patch = pair + count % 2;
+    if (++canvas->patch_count > 16384 ||
+        !read_patch(&scan, f, patch, count ? pair + (count + 1) % 2 : NULL)) {
+      return 0;
+    }
+    int n = patch_steps(patch, m->inputs);
+    if (n > steps) {
+      steps = n;
+    }
+    count++;
+  }
+  size_t cells = (size_t)steps * steps * count;
+  if (!count || cells > 2097152 - canvas->patch_cells) {
+    return 0;
+  }
+  canvas->patch_cells += cells;
+  MeshVertex *rows = reserve(canvas->d, 2 * (steps + 1) * sizeof *rows);
+  if (!rows) {
+    return 0;
+  }
+  for (int i = 0; i < count; i++) {
+    MeshPatch *patch = pair + i % 2;
+    if (!read_patch(&data, f, patch, i ? pair + (i + 1) % 2 : NULL) ||
+        !draw_patch(m, patch, steps, rows)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static cairo_pattern_t *mesh_pattern(Painter *p, Node *s, int kind,
                                      const cairo_matrix_t *matrix) {
   Canvas *canvas = p->canvas;
@@ -3424,11 +3615,11 @@ static cairo_pattern_t *mesh_pattern(Painter *p, Node *s, int kind,
   TriangleMesh m = {.canvas = canvas};
   int coord = whole(get(d, s, "BitsPerCoordinate"), 0),
       comp = whole(get(d, s, "BitsPerComponent"), 0);
-  int flags = kind == 4 ? whole(get(d, s, "BitsPerFlag"), 0) : 0;
+  int flags = kind != 5 ? whole(get(d, s, "BitsPerFlag"), 0) : 0;
   int cols = kind == 5 ? whole(get(d, s, "VerticesPerRow"), 0) : 0;
   if (s->kind != Stream || raw_field(d, s, "F") ||
       (!mesh_width(coord) && coord != 24 && coord != 32) || !mesh_width(comp) ||
-      (kind == 4 && flags != 2 && flags != 4 && flags != 8) ||
+      (kind != 5 && flags != 2 && flags != 4 && flags != 8) ||
       (kind == 5 && (cols < 2 || cols > 65536))) {
     return NULL;
   }
@@ -3465,11 +3656,12 @@ static cairo_pattern_t *mesh_pattern(Painter *p, Node *s, int kind,
   }
   int bytes = (flags + 2 * coord + m.inputs * comp + 7) / 8;
   Cursor data = payload(d, s);
-  if (!data.p || (data.end - data.p) % bytes) {
+  if (!data.p || (kind < 6 && (data.end - data.p) % bytes)) {
     return NULL;
   }
-  size_t count = (data.end - data.p) / bytes;
-  if (count < 3 || count > 1048576 || (cols && (count < 2u * cols || count % cols))) {
+  size_t count = kind < 6 ? (data.end - data.p) / bytes : 0;
+  if (kind < 6 &&
+      (count < 3 || count > 1048576 || (cols && (count < 2u * cols || count % cols)))) {
     return NULL;
   }
   cairo_surface_t *target = cairo_get_target(canvas->cr);
@@ -3493,6 +3685,13 @@ static cairo_pattern_t *mesh_pattern(Painter *p, Node *s, int kind,
   cairo_surface_flush(surface);
   m.pixels = (uint32_t *)cairo_image_surface_get_data(surface);
   m.stride = cairo_image_surface_get_stride(surface) / 4;
+  if (kind >= 6) {
+    PatchFormat format = {
+        kind == 6 ? 12 : 16, coord, comp, flags, m.inputs, decode, scale, matrix};
+    if (!patch_mesh(&m, data, &format)) {
+      goto done;
+    }
+  }
   MeshVertex tri[3];
   int used = 0;
   for (size_t j = 0; j < count; j++, data.p += bytes) {
@@ -3552,7 +3751,7 @@ static cairo_pattern_t *mesh_pattern(Painter *p, Node *s, int kind,
       }
     }
   }
-  if (!cols && used != 3) {
+  if (kind == 4 && used != 3) {
     goto done;
   }
   cairo_surface_mark_dirty(surface);
@@ -3584,7 +3783,7 @@ static void shading(Painter *p, Node *v) {
       canvas->shading_resources != p->resources ||
       (mesh && memcmp(&canvas->mesh_matrix, &matrix, sizeof matrix))) {
     int kind = whole(get(d, v, "ShadingType"), 0);
-    cairo_pattern_t *gradient = mesh && (kind == 4 || kind == 5)
+    cairo_pattern_t *gradient = mesh && kind >= 4 && kind <= 7
                                     ? mesh_pattern(p, v, kind, &matrix)
                                     : build_gradient(p, v, kind);
     if (!gradient) {

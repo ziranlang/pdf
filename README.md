@@ -99,8 +99,15 @@ The reader samples pixel centers, interpolates vertex values and then evaluates
 any color functions. It composites shared edges once under opacity and masks.
 The reader limits a mesh to 1,048,576 vertices and a lattice row to 65,536.
 Mesh surfaces share the page image budget. Triangle bounding boxes can cover
-up to 134,217,728 device pixels in total per page. Patch meshes (Types 6 and 7)
-and optional mesh edge antialiasing remain unsupported.
+up to 134,217,728 device pixels in total per page.
+
+Coons and tensor-product patches (Types 6 and 7) use the same painter. The
+reader maps a bilinear color field through each bicubic surface. It reuses
+shared boundary controls and colors, and subdivides all patches in a stream
+on a common grid to prevent cracks. Curves and folds are approximated with
+up to 256 subdivisions per axis. A page allows 16,384 patches and 2,097,152
+grid cells across mesh builds. A broken or over-budget mesh contributes no
+partial paint. Optional mesh edge antialiasing remains unsupported.
 
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. A mesh raster also requires the same transform.
