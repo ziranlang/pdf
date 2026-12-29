@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- List PDF attachment and associated file metadata for documents, pages and annotations.
+- List PDF attachment and associated file metadata for documents, pages, annotations, forms and images.
 - Read PDF comment threads, popup links, rich text, review states and annotation styling. Fit transformed appearances to their rectangles.
 - Respect PDF layer intents, zoom, viewer language and identity, and hidden annotation appearance layers.
 - Read chained ASCIIHex, ASCII85, RunLength, Flate and LZW streams with packed and 16-bit TIFF prediction.

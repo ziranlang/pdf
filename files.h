@@ -10,6 +10,7 @@ typedef struct {
   size_t capacity, remaining, input_remaining;
   unsigned nodes, attempts;
   Node *path[32];
+  unsigned char *visited;
 } FileList;
 
 static void pdf_files_clear(PdfPage *page) {
@@ -185,9 +186,36 @@ static void named_files(FileList *list, Node *tree, unsigned depth) {
   }
 }
 
-static void pdf_files(Document *d, Node *catalog, Node *owner, Node *notes,
-                      PdfPage *page) {
-  FileList list = {
+/* A page may paint the same form or image thousands of times. Discover
+ * associations once per invoked stream, including forms used as appearances. */
+static void graphics_files(FileList *list, Node *stream) {
+  Document *d = list->d;
+  if (!stream || stream->kind != Stream || stream->id <= 0 || stream->id >= d->size) {
+    return;
+  }
+  if (!list->visited) {
+    list->visited = reserve(d, (d->size + 7) / 8);
+    if (!list->visited) {
+      return;
+    }
+  }
+  unsigned char *byte = list->visited + stream->id / 8;
+  unsigned bit = 1u << (stream->id % 8);
+  if (*byte & bit) {
+    return;
+  }
+  *byte |= bit;
+  size_t start = list->page->file_count;
+  associated_files(list, stream, "xobject", -1);
+  for (size_t i = start; i < list->page->file_count; ++i) {
+    list->page->files[i].xobject_number = stream->id;
+    list->page->files[i].xobject_generation = stream->gen;
+  }
+}
+
+static void pdf_files(FileList *list, Document *d, Node *catalog, Node *owner,
+                      Node *notes, PdfPage *page) {
+  *list = (FileList){
       .d = d, .page = page, .remaining = 1048576, .input_remaining = 2100224};
   page->files_complete = 1;
   Node *names = raw_field(d, catalog, "Names");
@@ -197,10 +225,10 @@ static void pdf_files(Document *d, Node *catalog, Node *owner, Node *notes,
   }
   Node *tree = raw_field(d, directory, "EmbeddedFiles");
   if (tree && tree->kind != Null) {
-    named_files(&list, resolve(d, tree), 0);
+    named_files(list, resolve(d, tree), 0);
   }
-  associated_files(&list, catalog, "document", -1);
-  associated_files(&list, owner, "page", -1);
+  associated_files(list, catalog, "document", -1);
+  associated_files(list, owner, "page", -1);
   if (notes && notes->kind != Null && (notes->kind != Array || notes->count > 1024)) {
     page->files_complete = 0;
     return;
@@ -214,9 +242,9 @@ static void pdf_files(Document *d, Node *catalog, Node *owner, Node *notes,
         continue;
       }
       if (named(get(d, note, "Subtype"), "FileAttachment")) {
-        add_file(&list, get(d, note, "FS"), "attachment", (int)index, NULL);
+        add_file(list, get(d, note, "FS"), "attachment", (int)index, NULL);
       }
-      associated_files(&list, note, "annotation", (int)index++);
+      associated_files(list, note, "annotation", (int)index++);
     }
   }
 }

@@ -189,7 +189,7 @@ export interface PdfView {
 
 /** Metadata for one file reference. Paths and declared sizes are untrusted. */
 export interface PdfFile {
-  source: "nameTree" | "document" | "page" | "attachment" | "annotation";
+  source: "nameTree" | "document" | "page" | "attachment" | "annotation" | "xobject";
   key: string;
   filename: string;
   unicodeName: string;
@@ -208,6 +208,9 @@ export interface PdfFile {
   /** Zero when no embedded stream is linked. */
   streamNumber: number;
   streamGeneration: number;
+  /** Invoked form, image or mask owning the association. Zero for other sources. */
+  xobjectNumber: number;
+  xobjectGeneration: number;
   /** Declared size, encoded stream length and decoded length hint use -1 when absent. */
   size: number;
   encodedLength: number;

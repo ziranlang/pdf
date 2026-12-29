@@ -147,6 +147,7 @@ typedef struct {
   char *text;
   size_t used, capacity;
   int depth, masking;
+  FileList files;
   Node *mask_forms[12];
   SoftMask *masks;
   size_t pixels;
@@ -1976,6 +1977,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   int has_soft = soft && soft->kind != Null;
   Node *plane = has_soft ? soft : (mask && mask->kind == Stream ? mask : NULL);
   if (plane) {
+    graphics_files(&p->canvas->files, plane);
     opacity = image_opacity(p, plane, !has_soft, w, h, n, matte, &matted);
     if (!opacity) {
       return;
@@ -2324,6 +2326,9 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
     d->error = 1;
     return;
   }
+  if (clip) {
+    graphics_files(&canvas->files, s);
+  }
   child->canvas = canvas;
   child->s = p->s;
   child->gray = p->gray;
@@ -2512,6 +2517,7 @@ static void xobject(Painter *p, Node *s) {
   if (named(type, "Form")) {
     nested(p, s, get(d, s, "Resources"), 1);
   } else if (named(type, "Image")) {
+    graphics_files(&p->canvas->files, s);
     int stencil = image_flag(get(d, s, "ImageMask"));
     Palette palette = {0};
     int n = stencil ? 1 : color_space(p, get(d, s, "ColorSpace"), &palette, 0);
@@ -2957,6 +2963,9 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   cairo_translate(cr, -box[0], -box[1]);
   cairo_set_line_width(cr, 1);
   Canvas canvas = {.d = d, .cr = cr, .view = view};
+  Node *notes = get(d, info.page, "Annots");
+  pdf_annotations(d, info.page, notes, page);
+  pdf_files(&canvas.files, d, catalog, info.page, notes, page);
   index_layers(&canvas, get(d, catalog, "OCProperties"), scale);
   Painter p = {.canvas = &canvas, .resources = info.resources};
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
@@ -2992,9 +3001,6 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   cairo_restore(cr);
   p.s = initial;
   cairo_new_path(cr);
-  Node *notes = get(d, info.page, "Annots");
-  pdf_annotations(d, info.page, notes, page);
-  pdf_files(d, catalog, info.page, notes, page);
   appearances(&p, notes);
   if (canvas.gradient) {
     cairo_pattern_destroy(canvas.gradient);

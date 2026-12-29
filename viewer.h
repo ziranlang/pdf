@@ -125,7 +125,8 @@ static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
                     zx_utf8(r, "objectNumber"),  zx_utf8(r, "generation"),
                     zx_utf8(r, "streamNumber"),  zx_utf8(r, "streamGeneration"),
                     zx_utf8(r, "size"),          zx_utf8(r, "encodedLength"),
-                    zx_utf8(r, "decodedLength"), zx_utf8(r, "volatile")};
+                    zx_utf8(r, "decodedLength"), zx_utf8(r, "volatile"),
+                    zx_utf8(r, "xobjectNumber"), zx_utf8(r, "xobjectGeneration")};
   for (size_t i = 0; i < page->file_count; ++i) {
     const PdfFile *file = &page->files[i];
     ZxValue values[] = {zx_utf8(r, file->source ? file->source : ""),
@@ -147,7 +148,9 @@ static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
                         zx_number(file->size),
                         zx_number(file->encoded_length),
                         zx_number(file->decoded_length),
-                        zx_boolean(file->volatile_file)};
+                        zx_boolean(file->volatile_file),
+                        zx_number(file->xobject_number),
+                        zx_number(file->xobject_generation)};
     zx_set(r, files, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }
