@@ -718,10 +718,18 @@ static int open_doc(Document *d, const unsigned char *bytes, size_t length) {
   }
   Cursor c = {bytes + i + 9, bytes + length};
   int offset = natural(&c);
+  int visited[64];
   for (int pass = 0; pass < 64; pass++) {
     if (offset <= 0 || (size_t)offset >= length) {
       return 0;
     }
+    /* Linearized PDFs can place the main xref later in the file. */
+    for (int j = 0; j < pass; j++) {
+      if (visited[j] == offset) {
+        return 0;
+      }
+    }
+    visited[pass] = offset;
     c.p = bytes + offset;
     Node *trailer;
     if (accept(&c, "xref")) {
@@ -760,9 +768,6 @@ static int open_doc(Document *d, const unsigned char *bytes, size_t length) {
     int prev = whole(get(d, trailer, "Prev"), 0);
     if (!prev) {
       return !d->error;
-    }
-    if (prev >= offset) {
-      return 0;
     }
     offset = prev;
   }

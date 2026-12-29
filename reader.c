@@ -71,6 +71,8 @@ static int page_tree(Document *d, Node *node, int *index, PageInfo inherited,
 
 typedef struct {
   double gamma[3], linear[3][3];
+  int lab;
+  double limits[6];
 } Calibration;
 
 typedef struct {
@@ -147,7 +149,8 @@ static int exact_numbers(Document *d, Node *array, double *out, int n) {
  * Bradford source-white adaptation and XYZ D65 to linear sRGB once. */
 static int calibration(Document *d, Node *space, Palette *palette) {
   Node *family = at(d, space, 0), *dict = at(d, space, 1);
-  int n = named(family, "CalGray") ? 1 : named(family, "CalRGB") ? 3 : 0;
+  int lab = named(family, "Lab");
+  int n = named(family, "CalGray") ? 1 : (lab || named(family, "CalRGB")) ? 3 : 0;
   if (!n || !dict || dict->kind != Dict) {
     return 0;
   }
@@ -160,7 +163,17 @@ static int calibration(Document *d, Node *space, Palette *palette) {
       (bp && (!exact_numbers(d, bp, black, 3) || black[0] || black[1] || black[2]))) {
     return 0;
   }
-  if (n == 1) {
+  double limits[6] = {0, 100, -100, 100, -100, 100};
+  if (lab) {
+    Node *range = get(d, dict, "Range");
+    if (range && (!exact_numbers(d, range, limits + 2, 4) || limits[2] > limits[3] ||
+                  limits[4] > limits[5])) {
+      return 0;
+    }
+    /* Inverse Lab returns XYZ relative to the declared reference white. */
+    matrix[0] = white[0];
+    matrix[8] = white[2];
+  } else if (n == 1) {
     gamma[0] = num(g, g ? 0 : 1);
   } else if ((g && !exact_numbers(d, g, gamma, 3)) ||
              (m && !exact_numbers(d, m, matrix, 9))) {
@@ -175,6 +188,8 @@ static int calibration(Document *d, Node *space, Palette *palette) {
   if (!cal) {
     return 0;
   }
+  cal->lab = lab;
+  memcpy(cal->limits, limits, sizeof limits);
   memcpy(cal->gamma, gamma, sizeof gamma);
   palette->cal = cal;
   if (n == 1) {
@@ -221,10 +236,24 @@ static double srgb(double linear) {
   return x <= .0031308 ? 12.92 * x : 1.055 * pow(x, 1. / 2.4) - .055;
 }
 
+static double lab_inverse(double t) {
+  return t > 6. / 29 ? t * t * t : (108. / 841) * (t - 4. / 29);
+}
+
 static void calibrated_color(Color *c, const Calibration *cal, double *v, int n) {
   double input[3];
-  for (int i = 0; i < n; i++) {
-    input[i] = pow(unit(v[i]), cal->gamma[i]);
+  if (cal->lab) {
+    const double *r = cal->limits;
+    double y = (fmin(100, fmax(0, v[0])) + 16) / 116;
+    double a = fmin(r[3], fmax(r[2], v[1]));
+    double b = fmin(r[5], fmax(r[4], v[2]));
+    input[0] = lab_inverse(y + a / 500);
+    input[1] = lab_inverse(y);
+    input[2] = lab_inverse(y - b / 200);
+  } else {
+    for (int i = 0; i < n; i++) {
+      input[i] = pow(unit(v[i]), cal->gamma[i]);
+    }
   }
   if (n == 1) {
     c->rgb[0] = c->rgb[1] = c->rgb[2] = srgb(input[0]);
@@ -293,6 +322,10 @@ static void indexed_color(Color *c, Palette palette, double index) {
   double samples[4];
   for (int i = 0; i < palette.channels; i++) {
     samples[i] = bytes[i] / 255.;
+    if (palette.cal && palette.cal->lab) {
+      const double *r = palette.cal->limits + 2 * i;
+      samples[i] = r[0] + samples[i] * (r[1] - r[0]);
+    }
   }
   if (palette.cal) {
     calibrated_color(c, palette.cal, samples, palette.channels);
@@ -616,6 +649,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   if (palette.bytes) {
     /* The default Decode spans the sample depth, not the palette size. */
     range[1] = (1 << bits) - 1;
+  } else if (palette.cal && palette.cal->lab) {
+    memcpy(range, palette.cal->limits, sizeof palette.cal->limits);
   }
   numbers(d, decode, range, 2 * n);
   double matte[4];
@@ -640,7 +675,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
             range[1] == 1 && range[2] == 0 && range[3] == 1 && range[4] == 0 &&
             range[5] == 1;
   unsigned char converted[3][256];
-  int separate = palette.cal && n == 3 && bits == 8 && !matted &&
+  int separate = palette.cal && !palette.cal->lab && n == 3 && bits == 8 && !matted &&
                  (size_t)w * h >= 2048 && channel_tables(palette.cal, range, converted);
   /* Color keys compare raw samples, including both endpoints. */
   unsigned char keyed[3][256];
@@ -741,7 +776,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
         double a = alpha[x] / 255.;
         for (int i = 0; i < n; i++) {
           double value = a ? matte[i] + (samples[i] - matte[i]) / a : 0;
-          samples[i] = palette.bytes ? value : unit(value);
+          samples[i] =
+              palette.bytes || (palette.cal && palette.cal->lab) ? value : unit(value);
         }
         alpha[x] = (unsigned char)round(alpha[x] * p->s.fill.alpha);
       }
