@@ -140,6 +140,8 @@ typedef struct {
   Node *mask_forms[12];
   SoftMask *masks;
   size_t pixels;
+  Node *layers, *on, *off;
+  int base_off;
   Node *transfer_spec;
   Transfer *transfer;
   Node *shading, *shading_resources;
@@ -153,10 +155,102 @@ typedef struct {
   Node *resources;
   State s;
   State saved[48];
-  int level, clip;
+  int level, clip, hidden;
   cairo_matrix_t line, text;
   cairo_path_t *letters;
 } Painter;
+
+/* Group identity is the indirect dictionary, never the display name. */
+static int layer_list(Document *d, Node *list, Node *group) {
+  if (list && list->kind == Array) {
+    for (Node *it = list->first; it; it = it->next) {
+      if (++d->work > 5000000) {
+        d->error = 1;
+        break;
+      }
+      if (resolve(d, it) == group) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static int layer_on(Canvas *canvas, Node *group) {
+  Document *d = canvas->d;
+  if (!layer_list(d, canvas->layers, group)) {
+    return 1;
+  }
+  return !layer_list(d, canvas->off, group) &&
+         (!canvas->base_off || layer_list(d, canvas->on, group));
+}
+
+static int expression(Canvas *canvas, Node *v, int depth) {
+  Document *d = canvas->d;
+  if (!v || depth > 32 || ++d->work > 5000000) {
+    return -1;
+  }
+  if (v->kind == Dict && named(get(d, v, "Type"), "OCG")) {
+    return layer_on(canvas, v);
+  }
+  if (v->kind != Array || v->count < 2) {
+    return -1;
+  }
+  Node *op = at(d, v, 0);
+  int negate = named(op, "Not"), all = named(op, "And");
+  if (negate ? v->count != 2 : !all && !named(op, "Or")) {
+    return -1;
+  }
+  for (Node *it = v->first->next; it; it = it->next) {
+    int value = expression(canvas, resolve(d, it), depth + 1);
+    if (value < 0) {
+      return -1;
+    }
+    if (negate) {
+      return !value;
+    }
+    if (value != all) {
+      return value;
+    }
+  }
+  return all;
+}
+
+static int visible(Canvas *canvas, Node *oc) {
+  if (!oc || !canvas->layers) {
+    return 1;
+  }
+  Document *d = canvas->d;
+  Node *type = get(d, oc, "Type");
+  if (named(type, "OCG")) {
+    return layer_on(canvas, oc);
+  }
+  if (!named(type, "OCMD")) {
+    return 1;
+  }
+  Node *ve = get(d, oc, "VE");
+  if (ve) {
+    return expression(canvas, ve, 0) == 1;
+  }
+  Node *groups = get(d, oc, "OCGs"), *policy = get(d, oc, "P");
+  if (!groups || groups->kind == Null || (groups->kind == Array && !groups->count)) {
+    return 1;
+  }
+  int all = named(policy, "AllOn") || named(policy, "AllOff");
+  int off = named(policy, "AnyOff") || named(policy, "AllOff");
+  int array = groups->kind == Array;
+  for (Node *it = array ? groups->first : groups; it; it = array ? it->next : NULL) {
+    if (++d->work > 5000000) {
+      d->error = 1;
+      return 0;
+    }
+    int match = layer_on(canvas, resolve(d, it)) != off;
+    if (match != all) {
+      return match;
+    }
+  }
+  return all;
+}
 
 static void color(Color *c, double *v, int n) {
   c->components = n;
@@ -860,6 +954,9 @@ static void shape(cairo_t *cr, int stroke) {
 }
 
 static void paint_mark(Painter *p, int stroke) {
+  if (p->hidden) {
+    return;
+  }
   State *s = &p->s;
   cairo_t *cr = p->canvas->cr;
   /* A small path should not allocate and composite a page-sized group.
@@ -1582,7 +1679,7 @@ static int channel_tables(const Calibration *cal, const double *range,
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
                   Node *mask, int stencil, int interpolate, Node *soft,
                   Palette palette) {
-  if (palette.nonmarking ||
+  if (p->hidden || palette.nonmarking ||
       (stencil && (p->s.fill.palette.nonmarking || bits != 1 || n != 1))) {
     return;
   }
@@ -2136,6 +2233,9 @@ static void set_soft_mask(Painter *p, Node *spec) {
 
 static void xobject(Painter *p, Node *s) {
   Document *d = p->canvas->d;
+  if (p->hidden || !visible(p->canvas, get(d, s, "OC"))) {
+    return;
+  }
   Node *type = get(d, s, "Subtype");
   if (named(type, "Form")) {
     nested(p, s, get(d, s, "Resources"), 1);
@@ -2224,7 +2324,7 @@ static void show_text(Painter *p, Node *v) {
     d->error = 1;
     return;
   }
-  if (!canvas->masking) {
+  if (!canvas->masking && !p->hidden) {
     append_text(canvas, str);
   }
   free(str);
@@ -2247,7 +2347,7 @@ static void show_text(Painter *p, Node *v) {
     if (first >= 0 && first <= ch) {
       advance = num(at(d, widths, ch - first), advance * 1000) / 1000;
     }
-    if (s->size && s->scale && s->mode != 3) {
+    if (!p->hidden && s->size && s->scale && s->mode != 3) {
       cairo_save(cr);
       cairo_transform(cr, &p->text);
       cairo_translate(cr, 0, s->rise);
@@ -2316,7 +2416,23 @@ static void commands(Painter *p, Cursor c) {
     Node *arg = n ? args[0] : NULL;
     const char *name = arg && arg->kind == Name ? arg->str : NULL;
 #define IS(x) (!strcmp(op, x))
-    if (IS("q")) {
+    /* Hidden sequences still update paths, graphics state and text advance.
+     * Count nested tags until the matching EMC, independently of q/Q. */
+    if (IS("BDC") || IS("BMC")) {
+      if (p->hidden) {
+        p->hidden++;
+      } else if (IS("BDC") && n == 2 && named(arg, "OC")) {
+        Node *property = args[1];
+        if (property->kind == Name) {
+          property = get(d, get(d, p->resources, "Properties"), property->str);
+        }
+        p->hidden = !visible(p->canvas, property);
+      }
+    } else if (IS("EMC")) {
+      if (p->hidden) {
+        p->hidden--;
+      }
+    } else if (IS("q")) {
       if (p->level == 48) {
         d->error = 1;
         break;
@@ -2397,7 +2513,7 @@ static void commands(Painter *p, Cursor c) {
       xobject(p, get(d, get(d, p->resources, "XObject"), name));
     } else if (IS("BI")) {
       inline_image(p, &c);
-    } else if (IS("sh")) {
+    } else if (IS("sh") && !p->hidden) {
       shading(p, get(d, get(d, p->resources, "Shading"), name));
     } else if (IS("BT")) {
       cairo_matrix_init_identity(&p->line);
@@ -2457,33 +2573,18 @@ static void commands(Painter *p, Cursor c) {
   }
 }
 
-static void appearances(Painter *p, Node *list, Node *catalog) {
+static void appearances(Painter *p, Node *list) {
   if (!list || list->kind != Array) {
     return;
   }
   Document *d = p->canvas->d;
   cairo_t *cr = p->canvas->cr;
-  Node *off = get(d, get(d, get(d, catalog, "OCProperties"), "D"), "OFF");
   for (Node *it = list->first; it && !d->error; it = it->next) {
     Node *note = resolve(d, it);
     if (whole(get(d, note, "F"), 0) & 35) {
       continue;
     }
-    Node *oc = get(d, note, "OC");
-    int hidden = 0;
-    if (oc && off) {
-      for (Node *i = off->first; i; i = i->next) {
-        if (++d->work > 5000000) {
-          d->error = 1;
-          break;
-        }
-        if (resolve(d, i) == oc) {
-          hidden = 1;
-          break;
-        }
-      }
-    }
-    if (hidden) {
+    if (!visible(p->canvas, get(d, note, "OC"))) {
       continue;
     }
     Node *s = get(d, get(d, note, "AP"), "N"), *state = get(d, note, "AS");
@@ -2560,6 +2661,11 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   cairo_translate(cr, -box[0], -box[1]);
   cairo_set_line_width(cr, 1);
   Canvas canvas = {.d = d, .cr = cr};
+  Node *properties = get(d, catalog, "OCProperties"), *config = get(d, properties, "D");
+  canvas.layers = get(d, properties, "OCGs");
+  canvas.on = get(d, config, "ON");
+  canvas.off = get(d, config, "OFF");
+  canvas.base_off = named(get(d, config, "BaseState"), "OFF");
   Painter p = {.canvas = &canvas, .resources = info.resources};
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
   p.s.fill.components = p.s.stroke.components = 1;
@@ -2596,7 +2702,7 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   cairo_new_path(cr);
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, notes, page);
-  appearances(&p, notes, catalog);
+  appearances(&p, notes);
   if (canvas.gradient) {
     cairo_pattern_destroy(canvas.gradient);
   }

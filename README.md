@@ -57,6 +57,11 @@ Knockout marks blend with the initial backdrop. Color keys and unextended
 shading edges restrict the replacement area. Isolated DeviceGray forms
 convert vector colors before blending. Knockout of nested groups and
 non-isolated outer blend modes other than Normal remain limited.
+Optional content uses the catalog default configuration, registered groups,
+ON and OFF overrides, all four membership policies and nested visibility
+expressions up to depth 32. Hidden text still advances but is excluded from
+extracted page text. Usage-based automatic changes and interactive layer
+switching are outside this reader.
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device
