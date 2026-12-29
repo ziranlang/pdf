@@ -1673,8 +1673,14 @@ typedef struct {
 typedef struct {
   Palette palette;
   double rgb[3], alpha;
-  int components;
+  int components, pattern_space;
+  struct Pattern *pattern;
 } Color;
+
+struct Pattern {
+  Node *dict, *resources;
+  cairo_matrix_t base;
+};
 
 typedef struct {
   PdfFunction *channels[4];
@@ -1703,7 +1709,8 @@ typedef struct {
   cairo_t *cr;
   char *text;
   size_t used, capacity;
-  int depth, masking;
+  int depth, masking, tiles;
+  Node *patterns[12];
   FileList files;
   Node *page;
   unsigned char *replaced;
@@ -1732,7 +1739,7 @@ typedef struct {
   Node *form;
   Node **parents;
   int parent_count;
-  cairo_matrix_t line, text;
+  cairo_matrix_t line, text, base;
   cairo_path_t *letters;
 } Painter;
 
@@ -2804,15 +2811,21 @@ static void shape(cairo_t *cr, int stroke) {
   }
 }
 
+static void pattern_source(Painter *p, Color ink);
+
 static void paint_mark(Painter *p, int stroke) {
   if (p->hidden) {
     return;
   }
   State *s = &p->s;
   cairo_t *cr = p->canvas->cr;
+  Color ink = stroke ? s->stroke : s->fill;
+  if (ink.pattern_space && !ink.pattern) {
+    return;
+  }
   /* A small path should not allocate and composite a page-sized group.
    * Clip to whole device pixels so the path is still antialiased once. */
-  if (s->mask && !stroke) {
+  if ((s->mask || ink.pattern) && !stroke) {
     cairo_save(cr);
     cairo_matrix_t ctm;
     cairo_get_matrix(cr, &ctm);
@@ -2828,7 +2841,6 @@ static void paint_mark(Painter *p, int stroke) {
     cairo_path_destroy(path);
     cairo_set_matrix(cr, &ctm);
   }
-  Color ink = stroke ? s->stroke : s->fill;
   if (p->gray) {
     double gray = .30 * ink.rgb[0] + .59 * ink.rgb[1] + .11 * ink.rgb[2];
     ink.rgb[0] = ink.rgb[1] = ink.rgb[2] = round(255 * gray) / 255.;
@@ -2849,13 +2861,17 @@ static void paint_mark(Painter *p, int stroke) {
     cairo_restore(cr);
   }
   begin_mask(cr, s->mask);
-  source_color(cr, ink, s->transfer);
+  if (ink.pattern) {
+    pattern_source(p, ink);
+  } else {
+    source_color(cr, ink, s->transfer);
+  }
   shape(cr, stroke);
   end_mask(cr, s->mask);
   if (replace) {
     cairo_restore(cr);
   }
-  if (s->mask && !stroke) {
+  if ((s->mask || ink.pattern) && !stroke) {
     cairo_restore(cr);
   }
 }
@@ -4445,6 +4461,7 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
   }
   canvas->depth++;
+  cairo_get_matrix(cr, &child->base);
   commands(child, c);
   canvas->depth--;
   while (child->level > 0) {
@@ -4459,6 +4476,144 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
   }
   free(child);
   cairo_restore(cr);
+  cairo_new_path(cr);
+  cairo_append_path(cr, path);
+  cairo_path_destroy(path);
+}
+
+/* Enumerate only cells whose transformed BBox intersects the mark. A negative
+ * step describes the same infinite lattice in the opposite direction. */
+static void paint_tiles(Painter *child, Node *dict, Color ink) {
+  Canvas *canvas = child->canvas;
+  Document *d = canvas->d;
+  cairo_t *cr = canvas->cr;
+  double box[4], clip[4];
+  double dx = fabs(num(get(d, dict, "XStep"), 0)),
+         dy = fabs(num(get(d, dict, "YStep"), 0));
+  int tiling = whole(get(d, dict, "TilingType"), 0);
+  Node *resources = get(d, dict, "Resources");
+  if (dict->kind != Stream || !resources || resources->kind != Dict ||
+      whole(get(d, dict, "PaintType"), 0) != (ink.components ? 2 : 1) || tiling < 1 ||
+      tiling > 3 || !dx || !dy || !exact_numbers(d, get(d, dict, "BBox"), box, 4) ||
+      box[2] <= box[0] || box[3] <= box[1]) {
+    return;
+  }
+  cairo_clip_extents(cr, clip, clip + 1, clip + 2, clip + 3);
+  double x = floor((clip[0] - box[2]) / dx) + 1, y = floor((clip[1] - box[3]) / dy) + 1;
+  double cols = ceil((clip[2] - box[0]) / dx) - x,
+         rows = ceil((clip[3] - box[1]) / dy) - y;
+  if (!(cols >= 1 && rows >= 1 && cols * rows <= 16384 - canvas->tiles)) {
+    return;
+  }
+  Cursor content = payload(d, dict);
+  if (!content.p) {
+    return;
+  }
+  canvas->tiles += (int)(cols * rows);
+  State initial = child->s;
+  if (ink.components) {
+    ink.pattern = NULL;
+    ink.pattern_space = 0;
+    ink.alpha = 1;
+    initial.fill = initial.stroke = ink;
+  }
+  int gray = child->gray;
+  for (int j = 0; j < rows && !d->error; j++) {
+    for (int i = 0; i < cols && !d->error; i++) {
+      *child = (Painter){.canvas = canvas,
+                         .resources = resources,
+                         .s = initial,
+                         .gray = gray,
+                         .replacement = -1};
+      cairo_save(cr);
+      cairo_translate(cr, (x + i) * dx, (y + j) * dy);
+      cairo_get_matrix(cr, &child->base);
+      cairo_rectangle(cr, box[0], box[1], box[2] - box[0], box[3] - box[1]);
+      cairo_clip(cr);
+      commands(child, content);
+      while (child->level > 0) {
+        child->level--;
+        cairo_restore(cr);
+      }
+      if (child->letters) {
+        cairo_path_destroy(child->letters);
+      }
+      cairo_new_path(cr);
+      cairo_restore(cr);
+    }
+  }
+}
+
+/* Pattern space starts at the enclosing stream's default user space. Build
+ * the source separately so the caller's stroke, path and opacity apply once. */
+static void pattern_source(Painter *p, Color ink) {
+  Canvas *canvas = p->canvas;
+  Document *d = canvas->d;
+  cairo_t *cr = canvas->cr;
+  Node *dict = ink.pattern->dict, *type = get(d, dict, "Type"),
+       *m = get(d, dict, "Matrix");
+  int kind = whole(get(d, dict, "PatternType"), 0);
+  double a[6] = {1, 0, 0, 1, 0, 0};
+  cairo_set_source_rgba(cr, 0, 0, 0, 0);
+  if (canvas->depth >= 12 || (kind != 1 && kind != 2) ||
+      (type && !named(type, "Pattern")) || (m && !exact_numbers(d, m, a, 6)) ||
+      a[0] * a[3] == a[1] * a[2]) {
+    return;
+  }
+  for (int i = 0; i < canvas->depth; i++) {
+    if (canvas->patterns[i] == dict) {
+      return;
+    }
+  }
+  /* Bound nested group storage before allocating the pattern surface. */
+  double left, top, right, bottom;
+  cairo_save(cr);
+  cairo_identity_matrix(cr);
+  cairo_clip_extents(cr, &left, &top, &right, &bottom);
+  cairo_restore(cr);
+  size_t pixels =
+      (size_t)(ceil(right) - floor(left)) * (size_t)(ceil(bottom) - floor(top));
+  if (!pixels || pixels + canvas->pixels > 67108864) {
+    return;
+  }
+  canvas->pixels += pixels;
+  Painter *child = calloc(1, sizeof *child);
+  if (!child) {
+    d->error = 1;
+    return;
+  }
+  child->canvas = canvas;
+  child->resources = ink.pattern->resources;
+  child->gray = p->gray;
+  child->s.fill.alpha = child->s.stroke.alpha = child->s.scale = 1;
+  child->s.fill.components = child->s.stroke.components = 1;
+  child->s.transfer = p->s.transfer;
+  cairo_path_t *path = cairo_copy_path(cr);
+  cairo_new_path(cr);
+  cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+  cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+  cairo_reset_clip(cr);
+  cairo_set_matrix(cr, &ink.pattern->base);
+  matrix(cr, a);
+  cairo_get_matrix(cr, &child->base);
+  canvas->patterns[canvas->depth++] = dict;
+  if (kind == 1) {
+    paint_tiles(child, dict, ink);
+  } else if (kind == 2 && !ink.components) {
+    graphics_state(child, get(d, dict, "ExtGState"));
+    shading(child, get(d, dict, "Shading"));
+  }
+  canvas->patterns[--canvas->depth] = NULL;
+  free(child);
+  canvas->pixels -= pixels;
+  cairo_pop_group_to_source(cr);
+  if (ink.alpha < 1) {
+    cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_reset_clip(cr);
+    cairo_paint_with_alpha(cr, ink.alpha);
+    cairo_pop_group_to_source(cr);
+  }
   cairo_new_path(cr);
   cairo_append_path(cr, path);
   cairo_path_destroy(path);
@@ -4832,7 +4987,17 @@ static void commands(Painter *p, Cursor c) {
       graphics_state(p, get(d, get(d, p->resources, "ExtGState"), name));
     } else if (IS("cs") || IS("CS")) {
       Color *col = IS("cs") ? &s->fill : &s->stroke;
-      col->components = color_space(p, arg, &col->palette, 0);
+      Node *space = named(arg, "Pattern") || device_channels(d, arg)
+                        ? arg
+                        : get(d, get(d, p->resources, "ColorSpace"), name);
+      col->pattern = NULL;
+      col->pattern_space = named(space, "Pattern") || named(at(d, space, 0), "Pattern");
+      if (col->pattern_space) {
+        col->palette = (Palette){0};
+        col->components = device_channels(d, at(d, space, 1));
+      } else {
+        col->components = color_space(p, arg, &col->palette, 0);
+      }
       if (col->palette.bytes) {
         indexed_color(col, col->palette, 0);
       } else if (col->palette.tint) {
@@ -4846,7 +5011,20 @@ static void commands(Painter *p, Cursor c) {
       int count = (*op == 's' || *op == 'S')
                       ? (col->palette.nonmarking ? 0 : col->components)
                       : n;
-      if (n == count && (n == 1 || n == 3 || n == 4)) {
+      if (col->pattern_space && (*op == 's' || *op == 'S')) {
+        col->pattern = NULL;
+        if ((IS("scn") || IS("SCN")) && n == count + 1 && args[count]->kind == Name) {
+          Node *dict = get(d, get(d, p->resources, "Pattern"), args[count]->str);
+          if (dict && (col->pattern = reserve(d, sizeof *col->pattern))) {
+            *col->pattern = (struct Pattern){dict, p->resources, p->base};
+            if (count) {
+              color(col, a, count);
+            }
+          }
+        }
+      } else if (n == count && (n == 1 || n == 3 || n == 4)) {
+        col->pattern_space = 0;
+        col->pattern = NULL;
         if ((*op == 's' || *op == 'S') && col->palette.bytes) {
           indexed_color(col, col->palette, a[0]);
         } else if ((*op == 's' || *op == 'S') && col->palette.tint) {
@@ -5066,6 +5244,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);
   index_layers(&canvas, get(d, catalog, "OCProperties"), scale / page->user_unit);
   Painter p = {.canvas = &canvas, .resources = info.resources};
+  cairo_get_matrix(cr, &p.base);
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
   p.s.fill.components = p.s.stroke.components = 1;
   Node *entry = raw_field(d, info.page, "Contents");

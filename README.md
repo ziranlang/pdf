@@ -94,6 +94,15 @@ marked-content replacement wins over the structure lookup and covers nested form
 advances are unchanged. This preserves content order and does not reconstruct
 logical reading order.
 
+Pattern fills and strokes use the enclosing content stream's default transform
+and the pattern matrix. Type 1 cells use their own resources and bounding box.
+Colored cells and uncolored cells with DeviceGray, DeviceRGB or DeviceCMYK
+base colors repeat at the specified steps. All three tiling modes use exact
+spacing without device-specific pixel snapping. The reader limits each page
+to 16,384 candidate cells and counts nested patterns toward the 12-level
+form limit. Type 2 patterns use the supported shadings and graphics state.
+Pattern backgrounds and non-device base colors remain unsupported.
+
 The `sh` operator paints free-form and lattice triangle meshes (Types 4 and 5).
 The reader samples pixel centers, interpolates vertex values and then evaluates
 any color functions. It composites shared edges once under opacity and masks.
