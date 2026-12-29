@@ -2734,6 +2734,11 @@ static void appearances(Painter *p, Node *list) {
     if (s && s->kind == Dict && state && state->kind == Name) {
       s = get(d, s, state->str);
     }
+    /* The selected appearance is itself a Form XObject. Its layer can
+     * suppress painting even when the annotation's layer is visible. */
+    if (!visible(p->canvas, get(d, s, "OC"))) {
+      continue;
+    }
     double r[4], box[4];
     if (!numbers(d, get(d, note, "Rect"), r, 4) ||
         !numbers(d, get(d, s, "BBox"), box, 4) || box[2] <= box[0] ||
