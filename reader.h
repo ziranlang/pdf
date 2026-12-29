@@ -15,6 +15,9 @@ typedef struct {
   PdfCoordinates *ink;
   size_t stroke_count;
   char interior_color[8];
+  const char *start_ending, *end_ending, *caption_position;
+  double leader_length, leader_extension, leader_offset, caption_offset[2];
+  int show_caption;
   double rect[4];
   unsigned flags;
   char *name, *contents, *modified, *author, *subject;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read annotation line endings, leader dimensions and caption placement.
+
 - Speed up dense PDF forms and read values, inherited field names, flags and choice options separately from widget appearances.
 - Read nested PDF page layouts, print boxes and physical units, and speed up pages with many internal links.
 

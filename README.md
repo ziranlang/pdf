@@ -165,6 +165,15 @@ values per page leave the affected field empty and clear `annotationsComplete`.
 These fields describe stored geometry. They do not synthesize appearances or
 apply redactions.
 
+`startEnding` and `endEnding` carry the PDF styles for Line, PolyLine and
+Polygon annotations, defaulting to `None`. FreeText uses only `startEnding`
+for its callout. Inapplicable styles are empty. Lines expose signed
+`leaderLength`, nonnegative `leaderExtension` and `leaderOffset`, and
+`showCaption` for the annotation contents. `captionPosition` defaults to
+`Inline` and `captionOffset` to `[0, 0]` in the line's coordinate system.
+Malformed values clear `annotationsComplete` and preserve other geometry.
+The reader keeps the authored appearance stream for rendering.
+
 `popup`, `popupParent` and `inReplyTo` index the same page's `annotations`
 array from zero. Missing or unresolved links use -1. A valid reply defaults
 to `replyType` of `R`, while `Group` identifies a grouped annotation.

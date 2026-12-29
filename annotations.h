@@ -134,6 +134,81 @@ static int ink_strokes(Document *d, Node *v, PdfAnnotation *a, size_t *remaining
   return 1;
 }
 
+/* Return static names so the page never borrows storage from the parser. */
+static const char *line_ending(Node *value) {
+  static const char *const styles[] = {
+      "None",        "Square", "Circle",     "Diamond",      "OpenArrow",
+      "ClosedArrow", "Butt",   "ROpenArrow", "RClosedArrow", "Slash"};
+  for (size_t i = 0; i < sizeof styles / sizeof *styles; i++) {
+    if (named(value, styles[i])) {
+      return styles[i];
+    }
+  }
+  return NULL;
+}
+
+static Node *line_field(Document *d, Node *v, const char *key, int *complete) {
+  Node *raw = raw_field(d, v, key), *value = resolve(d, raw);
+  if (raw && !value) {
+    *complete = 0;
+  }
+  return value && value->kind != Null ? value : NULL;
+}
+
+static void read_endings(Document *d, Node *v, PdfAnnotation *a, int single,
+                         int *complete) {
+  a->start_ending = "None";
+  a->end_ending = single ? NULL : "None";
+  Node *ends = line_field(d, v, "LE", complete);
+  if (!ends) {
+    return;
+  }
+  const char *start = line_ending(single ? ends : at(d, ends, 0));
+  const char *end = single ? NULL : line_ending(at(d, ends, 1));
+  if (!start || (!single && (ends->count != 2 || !end))) {
+    *complete = 0;
+    return;
+  }
+  a->start_ending = start;
+  a->end_ending = end;
+}
+
+static void read_leaders(Document *d, Node *v, PdfAnnotation *a, int *complete) {
+  const char *keys[] = {"LL", "LLE", "LLO"};
+  double *values[] = {&a->leader_length, &a->leader_extension, &a->leader_offset};
+  for (int i = 0; i < 3; i++) {
+    Node *n = line_field(d, v, keys[i], complete);
+    if (!n) {
+      continue;
+    }
+    if (!numeric(n) || !isfinite(n->number) || (i && n->number < 0)) {
+      *complete = 0;
+    } else {
+      *values[i] = n->number;
+    }
+  }
+  Node *cap = line_field(d, v, "Cap", complete);
+  if (cap && cap->kind != Boolean) {
+    *complete = 0;
+  }
+  a->show_caption = cap && cap->kind == Boolean && cap->number;
+  Node *position = line_field(d, v, "CP", complete);
+  a->caption_position = named(position, "Top") ? "Top" : "Inline";
+  if (position && !named(position, "Inline") && !named(position, "Top")) {
+    *complete = 0;
+  }
+  Node *offset = line_field(d, v, "CO", complete);
+  double pair[2];
+  if (offset) {
+    if (offset->count != 2 || !numbers(d, offset, pair, 2) || !isfinite(pair[0]) ||
+        !isfinite(pair[1])) {
+      *complete = 0;
+    } else {
+      memcpy(a->caption_offset, pair, sizeof pair);
+    }
+  }
+}
+
 static void read_geometry(Document *d, Node *v, PdfAnnotation *a, size_t *remaining,
                           int *complete) {
   Node *type = get(d, v, "Subtype");
@@ -144,6 +219,12 @@ static void read_geometry(Document *d, Node *v, PdfAnnotation *a, size_t *remain
   int quads = redact || named(type, "Link") || named(type, "Highlight") ||
               named(type, "Underline") || named(type, "Squiggly") ||
               named(type, "StrikeOut");
+  if (line || poly || free_text) {
+    read_endings(d, v, a, free_text, complete);
+  }
+  if (line) {
+    read_leaders(d, v, a, complete);
+  }
   if (line || poly || box || redact) {
     Node *raw = raw_field(d, v, "IC");
     Node *color = resolve(d, raw);

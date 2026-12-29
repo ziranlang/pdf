@@ -300,7 +300,11 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
                     zx_utf8(r, "quadPoints"),      zx_utf8(r, "line"),
                     zx_utf8(r, "vertices"),        zx_utf8(r, "callout"),
                     zx_utf8(r, "insets"),          zx_utf8(r, "inkList"),
-                    zx_utf8(r, "interiorColor")};
+                    zx_utf8(r, "interiorColor"),   zx_utf8(r, "startEnding"),
+                    zx_utf8(r, "endEnding"),       zx_utf8(r, "leaderLength"),
+                    zx_utf8(r, "leaderExtension"), zx_utf8(r, "leaderOffset"),
+                    zx_utf8(r, "showCaption"),     zx_utf8(r, "captionPosition"),
+                    zx_utf8(r, "captionOffset")};
   for (size_t i = 0; i < page->annotation_count; ++i) {
     const PdfAnnotation *a = &page->annotations[i];
     ZxValue ink = zx_array(r, NULL, 0);
@@ -341,7 +345,18 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
                         coordinate_values(r, &a->callout),
                         coordinate_values(r, &a->insets),
                         ink,
-                        zx_utf8(r, a->interior_color)};
+                        zx_utf8(r, a->interior_color),
+                        zx_utf8(r, a->start_ending ? a->start_ending : ""),
+                        zx_utf8(r, a->end_ending ? a->end_ending : ""),
+                        zx_number(a->leader_length),
+                        zx_number(a->leader_extension),
+                        zx_number(a->leader_offset),
+                        zx_boolean(a->show_caption),
+                        zx_utf8(r, a->caption_position ? a->caption_position : ""),
+                        zx_array(r,
+                                 (ZxValue[]){zx_number(a->caption_offset[0]),
+                                             zx_number(a->caption_offset[1])},
+                                 a->caption_position ? 2 : 0)};
     zx_set(r, notes, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }

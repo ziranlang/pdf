@@ -157,6 +157,18 @@ export interface PdfAnnotation {
   /** PDF user-space coordinates in file order. Absent arrays are empty. */
   quadPoints: number[];
   line: number[];
+  /** PDF ending styles. FreeText uses only the start. Empty when inapplicable. */
+  startEnding: string;
+  endEnding: string;
+  /** Signed leader length and nonnegative extension and offset in user space. */
+  leaderLength: number;
+  leaderExtension: number;
+  leaderOffset: number;
+  showCaption: boolean;
+  /** Inline or Top for Line annotations, otherwise empty. */
+  captionPosition: string;
+  /** Horizontal and vertical caption offsets for Line annotations. */
+  captionOffset: number[];
   vertices: number[];
   callout: number[];
   /** Left, bottom, right and top differences from the annotation rectangle. */
