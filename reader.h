@@ -13,6 +13,7 @@ typedef struct {
   const char *style, *effect;
   double horizontal_radius, vertical_radius, intensity;
   PdfCoordinates dashes;
+  double short_pattern[4];
 } PdfBorderDetails;
 
 typedef struct {
@@ -62,6 +63,14 @@ typedef struct {
 } PdfStrings;
 
 typedef struct {
+  int rotation, text_position;
+  char border_color[8], background_color[8];
+  char *caption, *rollover_caption, *down_caption;
+} PdfWidgetAppearance;
+
+typedef struct {
+  const char *highlight;
+  PdfWidgetAppearance *appearance;
   int annotation, flags, max_length, alignment, top_index;
   const char *kind;
   char *name, *alternate, *mapping, *appearance_state, *default_appearance;

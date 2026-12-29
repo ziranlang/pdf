@@ -19,6 +19,12 @@ typedef struct {
 } FormReader;
 
 static void clear_widget(PdfWidget *w) {
+  if (w->appearance) {
+    free(w->appearance->caption);
+    free(w->appearance->rollover_caption);
+    free(w->appearance->down_caption);
+    free(w->appearance);
+  }
   free(w->name);
   free(w->alternate);
   free(w->mapping);
@@ -176,6 +182,67 @@ static int choice_options(FormReader *r, Node *options, Node *indices, PdfWidget
   return ok;
 }
 
+/* Highlight and MK belong to this annotation, even when the field and
+ * its inherited values are shared with other widgets. */
+static int widget_appearance(FormReader *r, Node *widget, PdfWidget *w) {
+  Document *d = r->d;
+  int ok = 1;
+  Node *h = field_value(d, &widget, 1, "H", &ok);
+  w->highlight = "I";
+  if (h) {
+    static const char *const modes[] = {"N", "I", "O", "P", "T"};
+    w->highlight = NULL;
+    for (size_t i = 0; i < sizeof modes / sizeof *modes; i++) {
+      if (named(h, modes[i])) {
+        w->highlight = modes[i];
+      }
+    }
+    if (!w->highlight) {
+      return 0;
+    }
+  }
+  Node *mk = field_value(d, &widget, 1, "MK", &ok);
+  if (!mk) {
+    return ok;
+  }
+  if (mk->kind != Dict) {
+    return 0;
+  }
+  PdfWidgetAppearance *a = w->appearance = calloc(1, sizeof *a);
+  if (!a) {
+    return 0;
+  }
+  Node *rotation = field_value(d, &mk, 1, "R", &ok);
+  int degrees = rotation ? whole(rotation, -1) : 0;
+  if (degrees % 90) {
+    return 0;
+  }
+  a->rotation = (degrees % 360 + 360) % 360;
+  const char *keys[] = {"BC", "BG"};
+  char *colors[] = {a->border_color, a->background_color};
+  for (int i = 0; i < 2; i++) {
+    Node *color = field_value(d, &mk, 1, keys[i], &ok);
+    if (!color) {
+      continue;
+    }
+    if (color->kind != Array) {
+      return 0;
+    }
+    if (color->count) {
+      annotation_color(d, color, colors[i]);
+      if (!colors[i][0]) {
+        return 0;
+      }
+    }
+  }
+  a->caption = field_text(r, field_value(d, &mk, 1, "CA", &ok), String, &ok);
+  a->rollover_caption = field_text(r, field_value(d, &mk, 1, "RC", &ok), String, &ok);
+  a->down_caption = field_text(r, field_value(d, &mk, 1, "AC", &ok), String, &ok);
+  Node *position = field_value(d, &mk, 1, "TP", &ok);
+  a->text_position = position ? whole(position, -1) : 0;
+  return ok && a->text_position >= 0 && a->text_position <= 6;
+}
+
 static int read_widget(FormReader *r, Node *widget, PdfWidget *w) {
   Document *d = r->d;
   Node *path[33];
@@ -275,7 +342,7 @@ static int read_widget(FormReader *r, Node *widget, PdfWidget *w) {
       return 0;
     }
   }
-  return ok;
+  return ok && widget_appearance(r, widget, w);
 }
 
 static void append_widget(FormReader *r, Node *catalog, Node *v, PdfPage *page,

@@ -22,8 +22,6 @@ static char *note_string(Node *v, size_t *remaining, int *complete) {
   return s;
 }
 
-#include "widgets.h"
-
 /* Rich text may be a PDF text string or a compressed XML stream. Preserve
  * the markup as data. Never process external entities or execute actions. */
 static char *rich_contents(Document *d, Node *value, size_t *remaining, int *complete) {
@@ -85,6 +83,8 @@ static void annotation_color(Document *d, Node *c, char out[8]) {
     snprintf(out, 8, "#%02x%02x%02x", rgb[0], rgb[1], rgb[2]);
   }
 }
+
+#include "widgets.h"
 
 /* Keep the file's point order and user-space coordinates. Charge the page
  * budget before decoding so repeated malformed indirect arrays stay bounded. */
@@ -155,26 +155,38 @@ static Node *annotation_field(Document *d, Node *v, const char *key, int *comple
   return value && value->kind != Null ? value : NULL;
 }
 
-static int border_dashes(Document *d, Node *array, PdfCoordinates *out,
+static int border_dashes(Document *d, Node *array, PdfBorderDetails *border,
                          size_t *remaining) {
-  if (!coordinate_array(d, array, out, 1, 0, 1, remaining)) {
+  if (!array || array->kind != Array || !array->count ||
+      (size_t)array->count > *remaining) {
+    return 0;
+  }
+  *remaining -= array->count;
+  double *values =
+      array->count <= 4 ? border->short_pattern : malloc(sizeof *values * array->count);
+  if (!values) {
     return 0;
   }
   int positive = 0;
-  for (size_t i = 0; i < out->count; ++i) {
-    if (out->values[i] < 0) {
-      positive = 0;
-      break;
-    }
-    if (out->values[i] > 0) {
-      positive = 1;
+  if (numbers(d, array, values, array->count)) {
+    for (int i = 0; i < array->count; ++i) {
+      if (!isfinite(values[i]) || values[i] < 0) {
+        positive = 0;
+        break;
+      }
+      if (values[i] > 0) {
+        positive = 1;
+      }
     }
   }
   if (!positive) {
-    free(out->values);
-    *out = (PdfCoordinates){0};
+    if (values != border->short_pattern) {
+      free(values);
+    }
+    return 0;
   }
-  return positive;
+  border->dashes = (PdfCoordinates){values, (size_t)array->count};
+  return 1;
 }
 
 static void read_border(Document *d, Node *v, int effects, PdfAnnotation *a,
@@ -230,7 +242,7 @@ static void read_border(Document *d, Node *v, int effects, PdfAnnotation *a,
       if (!raw || (dash && dash->kind == Null)) {
         dash = &standard;
       }
-      if (!border_dashes(d, dash, &b->dashes, remaining)) {
+      if (!border_dashes(d, dash, b, remaining)) {
         *complete = 0;
       }
     }
@@ -249,7 +261,7 @@ static void read_border(Document *d, Node *v, int effects, PdfAnnotation *a,
         if (!dash || dash->kind != Array) {
           *complete = 0;
         } else if (dash->count) {
-          if (border_dashes(d, dash, &b->dashes, remaining)) {
+          if (border_dashes(d, dash, b, remaining)) {
             b->style = "D";
           } else {
             *complete = 0;
@@ -329,9 +341,8 @@ static void read_leaders(Document *d, Node *v, PdfAnnotation *a, int *complete) 
   }
 }
 
-static void read_geometry(Document *d, Node *v, PdfAnnotation *a, size_t *remaining,
-                          int *complete) {
-  Node *type = get(d, v, "Subtype");
+static void read_geometry(Document *d, Node *v, Node *type, PdfAnnotation *a,
+                          size_t *remaining, int *complete) {
   int line = named(type, "Line"), polygon = named(type, "Polygon");
   int poly = polygon || named(type, "PolyLine");
   int box = named(type, "Square") || named(type, "Circle");
@@ -440,15 +451,14 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
       if (widget && fields[i] == &a->author) {
         continue;
       }
-      *fields[i] =
-          note_string(get(d, v, keys[i]), &remaining, &page->annotations_complete);
+      *fields[i] = note_string(i == 0 ? subtype : get(d, v, keys[i]), &remaining,
+                               &page->annotations_complete);
     }
     a->rich_contents =
         rich_contents(d, get(d, v, "RC"), &remaining, &page->annotations_complete);
     a->popup = note_link(d, notes, page, v, "Popup");
-    a->popup_parent = named(get(d, v, "Subtype"), "Popup")
-                          ? note_link(d, notes, page, v, "Parent")
-                          : -1;
+    a->popup_parent =
+        named(subtype, "Popup") ? note_link(d, notes, page, v, "Parent") : -1;
     a->in_reply_to = note_link(d, notes, page, v, "IRT");
     if (a->in_reply_to >= 0) {
       Node *rt = get(d, v, "RT");
@@ -464,7 +474,11 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     a->opacity = num(get(d, v, "CA"), 1);
     a->flags = whole(get(d, v, "F"), 0);
     annotation_color(d, get(d, v, "C"), a->color);
-    read_geometry(d, v, a, &coordinates, &page->annotations_complete);
+    if (widget) {
+      read_border(d, v, 0, a, &coordinates, &page->annotations_complete);
+    } else {
+      read_geometry(d, v, subtype, a, &coordinates, &page->annotations_complete);
+    }
   }
 }
 #endif

@@ -290,7 +290,22 @@ export interface PdfLink {
 }
 
 /** Read-only AcroForm data in page annotation order. */
+export interface PdfWidgetAppearance {
+  /** Counterclockwise degrees relative to the page, normalized to 0..359. */
+  rotation: number;
+  borderColor: string;
+  backgroundColor: string;
+  caption: string;
+  rolloverCaption: string;
+  downCaption: string;
+  /** PDF caption placement code, 0 through 6. */
+  textPosition: number;
+}
+
 export interface PdfWidget {
+  /** Widget highlight mode N, I, O, P or T. Defaults to I. */
+  highlight: string;
+  appearance: PdfWidgetAppearance | null;
   annotation: number;
   kind:
     "text" | "checkbox" | "radio" | "pushButton" | "listBox" | "comboBox" | "signature";

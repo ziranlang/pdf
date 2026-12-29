@@ -133,6 +133,14 @@ generations. It follows up to 32 levels and joins partial names with dots.
 `alternate` and `mapping` come from the terminal field. The reader distinguishes
 text, checkbox, radio, push button, list box, combo box and signature widgets.
 
+`highlight` is the widget's own PDF highlight mode, defaulting to `I`.
+`appearance` is null without an `MK` dictionary. Otherwise it holds rotation
+in counterclockwise quarter turns expressed in degrees, border and background
+colors, normal, rollover and pressed captions, and the PDF text position code.
+Empty colors indicate transparency or absence. These settings belong to the
+individual widget. Reading them leaves the normal appearance stream intact.
+Icon streams and icon scaling rules are outside this interface.
+
 `values` and `defaults` keep missing values distinct from empty strings.
 `appearanceState` records the widget's own state even when it differs from the
 stored field value. `exports` and `labels` pair choice options by position.

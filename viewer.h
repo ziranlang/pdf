@@ -219,6 +219,24 @@ static ZxValue widget_strings(ZxRuntime *r, const PdfStrings *list) {
   return values;
 }
 
+static ZxValue widget_appearance_zx(ZxRuntime *r, const PdfWidgetAppearance *a) {
+  if (!a) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "rotation"),        zx_utf8(r, "borderColor"),
+                    zx_utf8(r, "backgroundColor"), zx_utf8(r, "caption"),
+                    zx_utf8(r, "rolloverCaption"), zx_utf8(r, "downCaption"),
+                    zx_utf8(r, "textPosition")};
+  ZxValue values[] = {zx_number(a->rotation),
+                      zx_utf8(r, a->border_color),
+                      zx_utf8(r, a->background_color),
+                      zx_utf8(r, a->caption ? a->caption : ""),
+                      zx_utf8(r, a->rollover_caption ? a->rollover_caption : ""),
+                      zx_utf8(r, a->down_caption ? a->down_caption : ""),
+                      zx_number(a->text_position)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
 static ZxValue widget_values_zx(ZxRuntime *r, const PdfPage *page) {
   ZxValue widgets = zx_array(r, NULL, 0);
   if (!page->widget_count) {
@@ -239,7 +257,9 @@ static ZxValue widget_values_zx(ZxRuntime *r, const PdfPage *page) {
                     zx_utf8(r, "exports"),
                     zx_utf8(r, "labels"),
                     zx_utf8(r, "indices"),
-                    zx_utf8(r, "topIndex")};
+                    zx_utf8(r, "topIndex"),
+                    zx_utf8(r, "highlight"),
+                    zx_utf8(r, "appearance")};
   for (size_t i = 0; i < page->widget_count; i++) {
     const PdfWidget *w = &page->widgets[i];
     ZxValue indices = zx_array(r, NULL, 0);
@@ -261,7 +281,9 @@ static ZxValue widget_values_zx(ZxRuntime *r, const PdfPage *page) {
                         widget_strings(r, &w->exports),
                         widget_strings(r, &w->labels),
                         indices,
-                        zx_number(w->top_index)};
+                        zx_number(w->top_index),
+                        zx_utf8(r, w->highlight),
+                        widget_appearance_zx(r, w->appearance)};
     zx_set(r, widgets, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }

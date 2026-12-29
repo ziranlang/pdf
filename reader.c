@@ -9,7 +9,9 @@ void pdf_page_clear(PdfPage *page) {
   for (size_t i = 0; i < page->annotation_count; i++) {
     PdfAnnotation *a = &page->annotations[i];
     if (a->border_details) {
-      free(a->border_details->dashes.values);
+      if (a->border_details->dashes.values != a->border_details->short_pattern) {
+        free(a->border_details->dashes.values);
+      }
       free(a->border_details);
     }
     free(a->quad_points.values);
