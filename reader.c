@@ -320,15 +320,27 @@ static cairo_surface_t *soft_mask(Painter *p, Node *s, int w, int h, int n,
     return NULL;
   }
   int max = (1 << bits) - 1;
+  double opacity = *matted ? 1 : p->s.fill.alpha;
+  int direct = bits == 8 && range[0] == 0 && range[1] == 1 && opacity == 1;
+  unsigned char table[256];
+  if (!direct) {
+    for (int sample = 0; sample <= max; sample++) {
+      double alpha = unit(range[0] + sample * (range[1] - range[0]) / max);
+      table[sample] = (unsigned char)round(255 * alpha * opacity);
+    }
+  }
   for (int y = 0; y < height; y++) {
     const unsigned char *row = data.p + y * (size / height);
     unsigned char *out = cairo_image_surface_get_data(surface) +
                          y * cairo_image_surface_get_stride(surface);
+    if (direct) {
+      memcpy(out, row, width);
+      continue;
+    }
     for (int x = 0; x < width; x++) {
       int bit = x * bits;
       int sample = (row[bit / 8] >> (8 - bits - bit % 8)) & max;
-      double alpha = unit(range[0] + sample * (range[1] - range[0]) / max);
-      out[x] = (unsigned char)round(255 * alpha * (*matted ? 1 : p->s.fill.alpha));
+      out[x] = table[sample];
     }
   }
   cairo_surface_mark_dirty(surface);
@@ -365,6 +377,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       gray_page(p->canvas->cr, data.p, w, h)) {
     return;
   }
+  int rgb = !matted && n == 3 && bits == 8 && !masked && range[0] == 0 &&
+            range[1] == 1 && range[2] == 0 && range[3] == 1 && range[4] == 0 &&
+            range[5] == 1;
   uint32_t ink = 255;
   if (stencil) {
     for (int j = 0; j < 3; j++) {
@@ -386,6 +401,13 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
                                   y * cairo_image_surface_get_stride(surface));
     if (gray) {
       gray_row(dest, row, w);
+      continue;
+    }
+    if (rgb) {
+      for (int x = 0; x < w; x++) {
+        dest[x] =
+            0xff000000u | (row[3 * x] << 16) | (row[3 * x + 1] << 8) | row[3 * x + 2];
+      }
       continue;
     }
     if (stencil) {
