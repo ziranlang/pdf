@@ -187,9 +187,39 @@ export interface PdfView {
   organization?: string;
 }
 
+/** Metadata for one file reference. Paths and declared sizes are untrusted. */
+export interface PdfFile {
+  source: "nameTree" | "document" | "page" | "attachment" | "annotation";
+  key: string;
+  filename: string;
+  unicodeName: string;
+  description: string;
+  relationship: string;
+  fileSystem: string;
+  mime: string;
+  created: string;
+  modified: string;
+  /** Declared bytes in hexadecimal. No integrity verification is implied. */
+  checksum: string;
+  /** Zero-based annotation index or -1 for document and page references. */
+  annotation: number;
+  objectNumber: number;
+  generation: number;
+  /** Zero when no embedded stream is linked. */
+  streamNumber: number;
+  streamGeneration: number;
+  /** Declared size, encoded stream length and decoded length hint use -1 when absent. */
+  size: number;
+  encodedLength: number;
+  decodedLength: number;
+  volatile: boolean;
+}
+
 export interface PdfPage {
   annotations: PdfAnnotation[];
   annotationsComplete: boolean;
+  files: PdfFile[];
+  filesComplete: boolean;
   count: number;
   width: number;
   height: number;

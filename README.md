@@ -121,6 +121,26 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### File metadata
+
+`files` contains one record per association, in embedded-file name tree,
+document, page and annotation order. A file can have several associations.
+`source` distinguishes `nameTree`, `document`, `page`, `attachment` and
+`annotation`. `annotation` is the zero-based annotation index or -1. File
+specification and stream object numbers retain their generations. The reader
+reports both filename entries, the description, relationship, file system,
+volatility, MIME type, creation and modification dates, and the declared
+checksum in hex. It reports the encoded byte count separately from the size
+and decoded length declarations. Missing lengths use -1.
+
+Treat filenames, URLs, sizes and checksums as untrusted metadata. Reading a
+page never fetches a URL, opens an attachment or verifies a checksum.
+`filesComplete` reports discovery errors, including cyclic trees, unresolved
+file references and inconsistent stream links. Traversal is limited to 32
+levels, 4,096 tree nodes, 1,024 associations and 1 MiB of returned strings.
+It covers the sources above and excludes associations on structure elements
+and graphics objects.
+
 ### Inspect structured objects
 
 `readObject(source, objectNumber, model, generation = 0)` reads one

@@ -25,6 +25,7 @@
       "reader.c",
       "reader.h",
       "annotations.h",
+      "files.h",
       "dictionary.h",
       "objects.h",
       "object_model.inc",

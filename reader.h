@@ -18,6 +18,15 @@ typedef struct {
   int popup, popup_parent, in_reply_to;
 } PdfAnnotation;
 
+/* One file association. Filenames and checksums are untrusted declarations. */
+typedef struct {
+  const char *source;
+  int annotation, object_number, generation, stream_number, stream_generation;
+  int size, encoded_length, decoded_length, volatile_file;
+  char *key, *filename, *unicode_name, *description, *relationship, *file_system;
+  char *mime, *created, *modified, *checksum;
+} PdfFile;
+
 typedef struct {
   int count;
   double width, height;
@@ -26,6 +35,9 @@ typedef struct {
   PdfAnnotation *annotations;
   size_t annotation_count;
   int annotations_complete;
+  PdfFile *files;
+  size_t file_count;
+  int files_complete;
 } PdfPage;
 
 /* Borrowed UTF-8 viewer attributes for optional content. NULL fields are

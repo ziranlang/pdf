@@ -1,6 +1,7 @@
 #include "reader.h"
 #include "annotations.h"
 #include "objects.h"
+#include "files.h"
 #include "glyphs.inc"
 
 void pdf_page_clear(PdfPage *page) {
@@ -23,6 +24,7 @@ void pdf_page_clear(PdfPage *page) {
     free(a->state_model);
   }
   free(page->annotations);
+  pdf_files_clear(page);
   if (page->surface) {
     cairo_surface_destroy(page->surface);
   }
@@ -2992,6 +2994,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   cairo_new_path(cr);
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, info.page, notes, page);
+  pdf_files(d, catalog, info.page, notes, page);
   appearances(&p, notes);
   if (canvas.gradient) {
     cairo_pattern_destroy(canvas.gradient);
