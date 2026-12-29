@@ -172,6 +172,35 @@ static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
   return files;
 }
 
+static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
+  ZxValue links = zx_array(r, NULL, 0);
+  if (!page->link_count) {
+    return links;
+  }
+  ZxValue keys[] = {zx_utf8(r, "annotation"), zx_utf8(r, "page"),
+                    zx_utf8(r, "fit"),        zx_utf8(r, "args"),
+                    zx_utf8(r, "uri"),        zx_utf8(r, "base"),
+                    zx_utf8(r, "isMap"),      zx_utf8(r, "highlight")};
+  for (size_t i = 0; i < page->link_count; i++) {
+    const PdfLink *link = page->links + i;
+    ZxValue args[4];
+    for (int j = 0; j < link->count; j++) {
+      args[j] = (link->retain & (1u << j)) ? zx_null() : zx_number(link->args[j]);
+    }
+    ZxValue values[] = {zx_number(link->annotation),
+                        zx_number(link->page),
+                        zx_utf8(r, link->fit ? link->fit : ""),
+                        zx_array(r, args, link->count),
+                        zx_utf8(r, link->uri ? link->uri : ""),
+                        zx_utf8(r, link->base ? link->base : ""),
+                        zx_boolean(link->is_map),
+                        zx_utf8(r, link->highlight)};
+    zx_set(r, links, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return links;
+}
+
 static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue notes = zx_array(r, NULL, 0);
   ZxValue keys[] = {zx_utf8(r, "subtype"),         zx_utf8(r, "rect"),
@@ -335,7 +364,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "files"),
                     zx_utf8(r, "filesComplete"),
                     zx_utf8(r, "label"),
-                    zx_utf8(r, "labelComplete")};
+                    zx_utf8(r, "labelComplete"),
+                    zx_utf8(r, "links"),
+                    zx_utf8(r, "linksComplete")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -346,7 +377,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       file_values(r, &page),
                       zx_boolean(page.files_complete),
                       zx_utf8(r, page.label ? page.label : ""),
-                      zx_boolean(page.label != NULL)};
+                      zx_boolean(page.label != NULL),
+                      link_values(r, &page),
+                      zx_boolean(page.links_complete)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);

@@ -1,6 +1,7 @@
 #ifndef ZIRAN_PDF_ANNOTATIONS_H
 #define ZIRAN_PDF_ANNOTATIONS_H
 #include "reader.h"
+#include "links.h"
 #include "pdf_text.h"
 
 static double unit(double x) {
@@ -69,25 +70,27 @@ static int note_link(Document *d, Node **notes, PdfPage *page, Node *note,
   return -1;
 }
 
-static void pdf_annotations(Document *d, Node *owner, Node *list, PdfPage *page) {
+static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
+                            PdfPage *page) {
+  page->links_complete = 1;
   page->annotations_complete = 1;
   if (!list || (list->kind == Array && !list->count)) {
     return;
   }
   if (list->kind != Array || list->count > 1024) {
-    page->annotations_complete = 0;
+    page->links_complete = page->annotations_complete = 0;
     return;
   }
   page->annotations = calloc(list->count, sizeof *page->annotations);
   if (!page->annotations) {
-    page->annotations_complete = 0;
+    page->links_complete = page->annotations_complete = 0;
     return;
   }
   Node *notes[1024];
   for (Node *it = list->first; it; it = it->next) {
     Node *v = resolve(d, it);
     if (!v || v->kind != Dict) {
-      page->annotations_complete = 0;
+      page->links_complete = page->annotations_complete = 0;
       continue;
     }
     Node *type = get(d, v, "Type"), *parent = raw_field(d, v, "P");
@@ -98,9 +101,12 @@ static void pdf_annotations(Document *d, Node *owner, Node *list, PdfPage *page)
     }
     notes[page->annotation_count++] = v;
   }
-  size_t remaining = 1048576;
+  size_t remaining = 1048576, link_remaining = 1048576;
   for (size_t index = 0; index < page->annotation_count; index++) {
     Node *v = notes[index];
+    if (named(get(d, v, "Subtype"), "Link")) {
+      read_link(d, catalog, v, page, (int)index, &link_remaining);
+    }
     PdfAnnotation *a = &page->annotations[index];
     const char *keys[] = {"Subtype", "Contents",     "NM",        "M",  "T",
                           "Subj",    "CreationDate", "Lang",      "BM", "IT",

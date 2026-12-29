@@ -30,6 +30,17 @@ typedef struct {
 } PdfFile;
 
 typedef struct {
+  int annotation, page, count, is_map;
+  unsigned retain;
+  double args[4];
+  const char *fit, *highlight;
+  char *uri, *base;
+} PdfLink;
+
+typedef struct {
+  PdfLink *links;
+  size_t link_count;
+  int links_complete;
   int count;
   double width, height;
   char *text, *label;

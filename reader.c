@@ -25,6 +25,11 @@ void pdf_page_clear(PdfPage *page) {
     free(a->state_model);
   }
   free(page->annotations);
+  for (size_t i = 0; i < page->link_count; i++) {
+    free(page->links[i].uri);
+    free(page->links[i].base);
+  }
+  free(page->links);
   pdf_files_clear(page);
   if (page->surface) {
     cairo_surface_destroy(page->surface);
@@ -2984,7 +2989,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   cairo_set_line_width(cr, 1);
   Canvas canvas = {.d = d, .cr = cr, .view = view, .page = info.page};
   Node *notes = get(d, info.page, "Annots");
-  pdf_annotations(d, info.page, notes, page);
+  pdf_annotations(d, catalog, info.page, notes, page);
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);
   index_layers(&canvas, get(d, catalog, "OCProperties"), scale);
   Painter p = {.canvas = &canvas, .resources = info.resources};

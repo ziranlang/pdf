@@ -229,7 +229,24 @@ export interface PdfFile {
   volatile: boolean;
 }
 
+export interface PdfLink {
+  /** Index into the page's annotations, which provide bounds and flags. */
+  annotation: number;
+  /** Zero-based destination page, or -1 for a URI action. */
+  page: number;
+  fit: "" | "Fit" | "FitB" | "FitH" | "FitV" | "FitBH" | "FitBV" | "FitR" | "XYZ";
+  /** Destination operands in PDF order. Null retains the current value. */
+  args: (number | null)[];
+  /** Untrusted ASCII URI reference and the catalog's declared base. */
+  uri: string;
+  base: string;
+  isMap: boolean;
+  highlight: "I" | "N" | "O" | "P";
+}
+
 export interface PdfPage {
+  links: PdfLink[];
+  linksComplete: boolean;
   /** Logical page label. Without a label tree, the one-based page number. */
   label: string;
   /** False when the requested label is malformed or exceeds reader limits. */

@@ -131,6 +131,26 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Link targets
+
+`links` lists primary destinations of Link annotations in page order. Each
+`annotation` indexes `annotations` for its rectangle, flags and appearance.
+`highlight` is the declared highlighting mode, defaulting to `I`.
+
+Direct destinations and local GoTo actions resolve to a zero-based `page`.
+The reader follows name keys through the catalog destination dictionary and
+byte strings through the destination name tree. `fit` identifies the view.
+`args` preserves PDF operand order, including null coordinates and zero zoom.
+XYZ uses left, top and zoom. FitR uses left, bottom, right and top. FitH and
+FitBH use top, while FitV and FitBV use left. Fit and FitB take no operands.
+
+URI actions have `page` set to -1 and an empty `fit`. `uri` and `base` keep
+the untrusted ASCII reference and catalog base separate. `isMap` records
+whether the action requests pointer coordinates. No target is opened.
+`linksComplete` is false for unresolved targets, unsupported actions, action
+chains or exhausted limits. Only the primary action is reported. URI strings
+share a 1 MiB page budget. Name-tree lookup follows at most 32 levels.
+
 ### Page labels
 
 `label` is the logical page label for the requested zero-based index. It uses
