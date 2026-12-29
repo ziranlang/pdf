@@ -633,6 +633,115 @@ static int lzw_decode(Cursor in, FilterBuffer *out, int early) {
   }
 }
 
+static int run_length_decode(Cursor in, FilterBuffer *out) {
+  while (in.p < in.end) {
+    unsigned code = *in.p++;
+    if (code == 128) {
+      return 1;
+    }
+    size_t n = code < 128 ? code + 1 : 257 - code;
+    if (!filter_space(out, n)) {
+      return 0;
+    }
+    if (code < 128) {
+      if ((size_t)(in.end - in.p) < n) {
+        return 0;
+      }
+      memcpy(out->data + out->used, in.p, n);
+      in.p += n;
+    } else {
+      if (in.p == in.end) {
+        return 0;
+      }
+      memset(out->data + out->used, *in.p++, n);
+    }
+    out->used += n;
+  }
+  return 0;
+}
+
+static int ascii_hex_decode(Cursor in, FilterBuffer *out) {
+  int high = -1;
+  while (in.p < in.end) {
+    int c = *in.p++;
+    if (space(c)) {
+      continue;
+    }
+    if (c == '>') {
+      if (high >= 0) {
+        if (!filter_space(out, 1)) {
+          return 0;
+        }
+        out->data[out->used++] = high << 4;
+      }
+      return 1;
+    }
+    int digit = hexval(c);
+    if (digit < 0) {
+      return 0;
+    }
+    if (high < 0) {
+      high = digit;
+    } else {
+      if (!filter_space(out, 1)) {
+        return 0;
+      }
+      out->data[out->used++] = (high << 4) | digit;
+      high = -1;
+    }
+  }
+  return 0;
+}
+
+static int ascii85_decode(Cursor in, FilterBuffer *out) {
+  uint64_t word = 0;
+  int n = 0;
+  while (in.p < in.end) {
+    int c = *in.p++;
+    if (space(c)) {
+      continue;
+    }
+    int count = 4;
+    if (c == '~') {
+      if (in.p == in.end || *in.p != '>' || n == 1) {
+        return 0;
+      }
+      if (!n) {
+        return 1;
+      }
+      count = n - 1;
+      /* Pad a final partial tuple with 'u' and emit only its high bytes. */
+      while (n++ < 5) {
+        word = word * 85 + 84;
+      }
+    } else if (c == 'z') {
+      if (n) {
+        return 0;
+      }
+    } else {
+      if (c < '!' || c > 'u') {
+        return 0;
+      }
+      word = word * 85 + c - '!';
+      if (++n < 5) {
+        continue;
+      }
+    }
+    if (word > UINT32_MAX || !filter_space(out, count)) {
+      return 0;
+    }
+    for (int i = 0; i < count; i++) {
+      out->data[out->used++] = (unsigned char)(word >> (24 - 8 * i));
+    }
+    if (c == '~') {
+      return 1;
+    }
+    n = 0;
+    word = 0;
+  }
+  return 0;
+}
+
 static Cursor payload(Document *d, Node *s) {
   if (!s || s->kind != Stream) {
     return (Cursor){0};
@@ -658,16 +767,24 @@ static Cursor payload(Document *d, Node *s) {
     Node *filter = filters->kind == Array ? at(d, filters, i) : filters;
     Node *options = params && params->kind == Array ? at(d, params, i) : params;
     FilterBuffer out = {0};
-    int ok = 0;
-    if (named(filter, "FlateDecode") || named(filter, "Fl")) {
+    int ok = 0, predicted = 0;
+    if (named(filter, "ASCIIHexDecode") || named(filter, "AHx")) {
+      ok = ascii_hex_decode(in, &out);
+    } else if (named(filter, "ASCII85Decode") || named(filter, "A85")) {
+      ok = ascii85_decode(in, &out);
+    } else if (named(filter, "RunLengthDecode") || named(filter, "RL")) {
+      ok = run_length_decode(in, &out);
+    } else if (named(filter, "FlateDecode") || named(filter, "Fl")) {
+      predicted = 1;
       ok = flate_decode(in, &out);
     } else if (named(filter, "LZWDecode") || named(filter, "LZW")) {
       Node *early = get(d, options, "EarlyChange");
+      predicted = 1;
       ok = lzw_decode(in, &out, early ? whole(early, -1) : 1);
     }
     free(previous);
     if (!ok || (options && options->kind != Null && options->kind != Dict) ||
-        !unfilter(d, options, out.data, &out.used) ||
+        (predicted && !unfilter(d, options, out.data, &out.used)) ||
         !filter_space(&out, out.used ? 0 : 1)) {
       free(out.data);
       return (Cursor){0};
@@ -733,8 +850,8 @@ static Node *lookup(Document *d, int id, int gen) {
     Node *s = lookup(d, e->container, 0);
     Cursor c = payload(d, s);
     int first = whole(get(d, s, "First"), -1), count = whole(get(d, s, "N"), 0);
-    if (c.p && first >= 0 && first <= c.end - c.p && e->offset < count &&
-        count <= 65536) {
+    if (c.p && named(get(d, s, "Type"), "ObjStm") && first > 0 &&
+        first <= c.end - c.p && e->offset < count && count <= 65536) {
       const unsigned char *base = c.p + first;
       int obj = -1, off = -1;
       for (int i = 0; i <= e->offset; i++) {
@@ -792,6 +909,9 @@ static Node *index_stream(Document *d, Cursor c) {
     return NULL;
   }
   Node *index = get(d, s, "Index"), *widths = get(d, s, "W");
+  if (!widths || widths->kind != Array || widths->count != 3) {
+    return NULL;
+  }
   int w[3];
   for (int i = 0; i < 3; i++) {
     w[i] = whole(at(d, widths, i), -1);

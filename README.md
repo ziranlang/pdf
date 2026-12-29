@@ -29,8 +29,8 @@ Poppler nor qpdf. Android uses the Cairo build from `modules/paint/prepare-andro
 and web uses `tools/web/cairo.sh`.
 
 The reader handles classic and stream cross-references, compressed objects,
-incremental updates, ordered Flate and LZW filters with PNG or TIFF
-prediction, vector paths, basic Latin text, Type 3
+incremental updates, ordered ASCIIHex, ASCII85, RunLength, Flate and LZW
+filters, PNG and TIFF prediction, vector paths, basic Latin text, Type 3
 characters, forms, selected images and annotation appearances. Indexed images
 and vector colors share the reader's device gray, RGB and CMYK conversion
 and string or stream lookup tables. CalGray and CalRGB use source gamma,

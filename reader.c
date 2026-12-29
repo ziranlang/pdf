@@ -1770,7 +1770,16 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   Painter p = {.canvas = &canvas, .resources = info.resources};
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
   p.s.fill.components = p.s.stroke.components = 1;
-  Node *contents = get(d, info.page, "Contents");
+  Node *entry = raw_field(d, info.page, "Contents");
+  Node *contents = resolve(d, entry);
+  /* An omitted Contents describes a blank page. A referenced stream that
+   * could not be parsed must not silently erase the page artwork. */
+  if (entry && !contents) {
+    d->error = 1;
+  }
+  if (contents && contents->kind == Null) {
+    contents = NULL;
+  }
   cairo_save(cr);
   State initial = p.s;
   for (Node *i = contents && contents->kind == Array ? contents->first : contents;
