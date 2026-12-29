@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read document capability requirements, penalties and handler declarations without executing scripts.
 - Read page and document output conditions, embedded ICC headers and external profile references.
 - Read map boundaries, geographic control points and projected coordinates in PDF viewports.
 - Read print settings and page guides, and resolve links across more destination lists.

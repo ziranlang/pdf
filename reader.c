@@ -62,6 +62,20 @@ static void clear_output_intent(PdfOutputIntent *intent) {
 }
 
 void pdf_page_clear(PdfPage *page) {
+  for (size_t i = 0; i < page->requirement_count; i++) {
+    PdfRequirement *req = page->requirements + i;
+    free(req->version);
+    free(req->filter);
+    for (size_t j = 0; j < req->handler_count; j++) {
+      free(req->handlers[j].script);
+    }
+    free(req->handlers);
+    for (size_t j = 0; j < req->extension_count; j++) {
+      free(req->extensions[j].prefix);
+    }
+    free(req->extensions);
+  }
+  free(page->requirements);
   for (size_t i = 0; i < page->output_intent_count; i++) {
     clear_output_intent(page->output_intents + i);
   }
@@ -335,6 +349,206 @@ static int dictionary_type(Document *d, Node *obj, const char *type) {
   int ok = 1;
   Node *value = optional_field(d, obj, "Type", &ok);
   return ok && (!value || named(value, type));
+}
+
+/* Keep the catalog declarations passive. Shared handler arrays and versions
+ * count against a single page budget even when referenced repeatedly. */
+typedef struct {
+  size_t bytes, handlers, extensions;
+  int complete;
+} RequirementBudget;
+
+static char *requirement_name(Node *v, RequirementBudget *b) {
+  if (!v || v->kind != Name || !v->len || v->len > b->bytes) {
+    b->complete = 0;
+    return NULL;
+  }
+  return note_string(v, &b->bytes, &b->complete);
+}
+
+static void requirement_version(Document *d, Node *v, PdfRequirement *r,
+                                RequirementBudget *b) {
+  if (!v) {
+    return;
+  }
+  if (v->kind == Name) {
+    r->version = requirement_name(v, b);
+    return;
+  }
+  if (!dictionary_type(d, v, "Extensions") || v->count > 257) {
+    b->complete = 0;
+    return;
+  }
+  size_t n = 0;
+  for (Node *it = v->first; it; it = it->next) {
+    if (!strcmp(it->key, "Type")) {
+      continue;
+    }
+    n += it->kind == Array ? it->count : 1;
+    if (n > b->extensions) {
+      b->complete = 0;
+      return;
+    }
+  }
+  if (!n || !(r->extensions = calloc(n, sizeof *r->extensions))) {
+    b->complete = 0;
+    return;
+  }
+  b->extensions -= n;
+  for (Node *it = v->first; it; it = it->next) {
+    if (!strcmp(it->key, "Type")) {
+      continue;
+    }
+    size_t len = strlen(it->key);
+    for (Node *item = it->kind == Array ? it->first : it; item;
+         item = it->kind == Array ? item->next : NULL) {
+      if (!dictionary_type(d, item, "DeveloperExtensions")) {
+        b->complete = 0;
+        continue;
+      }
+      Node *base = raw_field(d, item, "BaseVersion"),
+           *level = raw_field(d, item, "ExtensionLevel");
+      const char *name = named(base, "1.7") ? "1.7" : named(base, "2.0") ? "2.0" : NULL;
+      if (!name || !level || level->kind != Integer ||
+          level->number != whole(level, 0) || !len || len > b->bytes) {
+        b->complete = 0;
+        continue;
+      }
+      char *prefix = copy_text(it->key);
+      if (!prefix) {
+        b->complete = 0;
+        return;
+      }
+      b->bytes -= len;
+      r->extensions[r->extension_count++] =
+          (PdfRequirementExtension){prefix, name, whole(level, 0)};
+    }
+  }
+}
+
+static void requirement_handlers(Document *d, Node *v, PdfRequirement *r,
+                                 RequirementBudget *b) {
+  if (!v) {
+    return;
+  }
+  size_t n = v->kind == Array ? v->count : 1;
+  if (!n) {
+    return;
+  }
+  if (n > b->handlers || !(r->handlers = calloc(n, sizeof *r->handlers))) {
+    b->complete = 0;
+    return;
+  }
+  b->handlers -= n;
+  for (Node *it = v->kind == Array ? v->first : v; it;
+       it = v->kind == Array ? it->next : NULL) {
+    Node *h = resolve(d, it);
+    if (!dictionary_type(d, h, "ReqHandler")) {
+      b->complete = 0;
+      continue;
+    }
+    Node *s = get(d, h, "S");
+    const char *kind = named(s, "JS") ? "JS" : named(s, "NoOp") ? "NoOp" : NULL;
+    if (!kind) {
+      b->complete = 0;
+      continue;
+    }
+    Node *script = optional_field(d, h, "Script", &b->complete);
+    r->handlers[r->handler_count++] =
+        (PdfRequirementHandler){kind, metadata_text(script, &b->bytes, &b->complete)};
+  }
+}
+
+static void page_requirements(Document *d, Node *catalog, PdfPage *page) {
+  static const char *const kinds[] = {"OCInteract",
+                                      "OCAutoStates",
+                                      "AcroFormInteract",
+                                      "Navigation",
+                                      "Markup",
+                                      "3DMarkup",
+                                      "Multimedia",
+                                      "U3D",
+                                      "PRC",
+                                      "Action",
+                                      "EnableJavaScripts",
+                                      "Attachment",
+                                      "AttachmentEditing",
+                                      "Collection",
+                                      "CollectionEditing",
+                                      "DigSigValidation",
+                                      "DigSig",
+                                      "DigSigMDP",
+                                      "RichMedia",
+                                      "Geospatial2D",
+                                      "Geospatial3D",
+                                      "DPartInteract",
+                                      "SeparationSimulation",
+                                      "Transitions",
+                                      "Encryption",
+                                      "STEP",
+                                      "glTF",
+                                      NULL};
+  int *complete = &page->requirements_complete;
+  *complete = 1;
+  Node *a = optional_field(d, catalog, "Requirements", complete);
+  if (!a) {
+    return;
+  }
+  if (a->kind != Array || a->count > 256 ||
+      (a->count &&
+       !(page->requirements = calloc(a->count, sizeof *page->requirements)))) {
+    *complete = 0;
+    return;
+  }
+  RequirementBudget b = {1024 * 1024, 1024, 256, 1};
+  for (Node *it = a->first; it; it = it->next) {
+    Node *obj = resolve(d, it);
+    if (!dictionary_type(d, obj, "Requirement")) {
+      b.complete = 0;
+      continue;
+    }
+    Node *s = get(d, obj, "S");
+    size_t k = 0;
+    while (kinds[k] && !named(s, kinds[k])) {
+      k++;
+    }
+    if (!kinds[k]) {
+      b.complete = 0;
+      continue;
+    }
+    PdfRequirement *r = page->requirements + page->requirement_count++;
+    r->kind = kinds[k];
+    Node *raw_penalty = raw_field(d, obj, "Penalty");
+    Node *penalty = resolve(d, raw_penalty);
+    r->penalty =
+        !raw_penalty || (penalty && penalty->kind == Null) ? 100 : whole(penalty, -1);
+    if (r->penalty < 0 || r->penalty > 100) {
+      b.complete = 0;
+      r->penalty = -1;
+    }
+    requirement_version(d, optional_field(d, obj, "V", &b.complete), r, &b);
+    requirement_handlers(d, optional_field(d, obj, "RH", &b.complete), r, &b);
+    int encryption = named(s, "Encryption");
+    if (encryption || named(s, "DigSig") || named(s, "DigSigMDP") ||
+        named(s, "DigSigValidation")) {
+      const char *key = encryption ? "Encrypt" : "DigSig";
+      Node *target = optional_field(d, obj, key, &b.complete);
+      if (!target && !encryption) {
+        continue;
+      }
+      if (!target || target->kind != Dict) {
+        b.complete = 0;
+        continue;
+      }
+      Node *raw = raw_field(d, obj, key);
+      if (raw && raw->kind == Reference) {
+        r->target_number = raw->id;
+        r->target_generation = raw->gen;
+      }
+      r->filter = requirement_name(get(d, target, "Filter"), &b);
+    }
+  }
+  *complete = b.complete;
 }
 
 /* Inspect the embedded ICC header without installing a transform or opening
@@ -4344,6 +4558,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   pdf_presentation(d, catalog, page, requested);
   box_guides(d, info.page, page);
   page_transition(d, info.page, &page->presentation);
+  page_requirements(d, catalog, page);
   page_output_intents(d, catalog, info.page, page);
   page_viewports(d, info.page, page);
   page_metadata(d, catalog, info.page, page);

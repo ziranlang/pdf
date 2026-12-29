@@ -648,7 +648,33 @@ export interface PdfOutputIntent {
   profile: PdfOutputProfile | null;
 }
 
+export interface PdfRequirementHandler {
+  kind: "JS" | "NoOp";
+  /** Untrusted declaration. The reader never executes it. */
+  script: string | null;
+}
+
+export interface PdfRequirementExtension {
+  prefix: string;
+  base: string;
+  level: number;
+}
+
+/** A requested capability, independent of the viewer's actual support. */
+export interface PdfRequirement {
+  kind: string;
+  penalty: number | null;
+  version: string | null;
+  extensions: PdfRequirementExtension[];
+  handlers: PdfRequirementHandler[];
+  filter: string | null;
+  targetNumber: number;
+  targetGeneration: number;
+}
+
 export interface PdfPage {
+  requirements: PdfRequirement[];
+  requirementsComplete: boolean;
   outputIntents: PdfOutputIntent[];
   outputIntentsComplete: boolean;
   /** True when the page supplies its own output intent array. */

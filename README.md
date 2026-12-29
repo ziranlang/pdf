@@ -242,6 +242,23 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Document requirements
+
+`page.requirements` lists catalog requirements in document order. Each entry
+identifies a requested capability, the penalty for missing support (0–100,
+default 100), and any named version or developer extension levels. An invalid
+penalty is `null` in the client and −1 in C. A single handler and an array of
+handlers both produce an ordered list. Script text is untrusted and never runs.
+
+For signature and encryption requirements, `filter` names the declared filter.
+`targetNumber` and `targetGeneration` identify an indirect target and are zero
+for a direct or absent dictionary. These fields do not establish signature
+validity, encryption status or viewer support.
+
+`requirementsComplete` is false for unknown or damaged entries and exceeded
+limits. Valid neighboring entries remain available. Each page read allows 256
+requirements, 1,024 handlers, 256 extension levels and 1 MiB of declaration text.
+
 ### Output intents
 
 `page.outputIntents` preserves the order of the requested page’s output intents.

@@ -237,6 +237,33 @@ typedef struct {
 } PdfOutputIntent;
 
 typedef struct {
+  const char *kind;
+  char *script;
+} PdfRequirementHandler;
+
+typedef struct {
+  char *prefix;
+  const char *base;
+  int level;
+} PdfRequirementExtension;
+
+typedef struct {
+  const char *kind;
+  int penalty;
+  char *version;
+  PdfRequirementExtension *extensions;
+  size_t extension_count;
+  PdfRequirementHandler *handlers;
+  size_t handler_count;
+  /* Declared DigSig or Encrypt dictionary, never a verification result. */
+  char *filter;
+  int target_number, target_generation;
+} PdfRequirement;
+
+typedef struct {
+  PdfRequirement *requirements;
+  size_t requirement_count;
+  int requirements_complete;
   PdfOutputIntent *output_intents;
   size_t output_intent_count;
   int output_intents_complete, page_output_intents;

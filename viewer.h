@@ -654,6 +654,45 @@ static ZxValue output_intent_values(ZxRuntime *r, const PdfPage *page) {
   return result;
 }
 
+static ZxValue requirement_values(ZxRuntime *r, const PdfPage *page) {
+  ZxValue out = zx_array(r, NULL, 0);
+  if (!page->requirement_count) {
+    return out;
+  }
+  ZxValue keys[] = {zx_utf8(r, "kind"),         zx_utf8(r, "penalty"),
+                    zx_utf8(r, "version"),      zx_utf8(r, "extensions"),
+                    zx_utf8(r, "handlers"),     zx_utf8(r, "filter"),
+                    zx_utf8(r, "targetNumber"), zx_utf8(r, "targetGeneration")};
+  ZxValue hk[] = {keys[0], zx_utf8(r, "script")};
+  ZxValue ek[] = {zx_utf8(r, "prefix"), zx_utf8(r, "base"), zx_utf8(r, "level")};
+  for (size_t i = 0; i < page->requirement_count; i++) {
+    const PdfRequirement *req = page->requirements + i;
+    ZxValue handlers = zx_array(r, NULL, 0), extensions = zx_array(r, NULL, 0);
+    for (size_t j = 0; j < req->handler_count; j++) {
+      const PdfRequirementHandler *h = req->handlers + j;
+      ZxValue hv[] = {zx_utf8(r, h->kind),
+                      h->script ? zx_utf8(r, h->script) : zx_null()};
+      zx_set(r, handlers, zx_number(j), zx_object(r, hk, hv, 2));
+    }
+    for (size_t j = 0; j < req->extension_count; j++) {
+      const PdfRequirementExtension *e = req->extensions + j;
+      ZxValue ev[] = {zx_utf8(r, e->prefix), zx_utf8(r, e->base), zx_number(e->level)};
+      zx_set(r, extensions, zx_number(j), zx_object(r, ek, ev, 3));
+    }
+    ZxValue values[] = {zx_utf8(r, req->kind),
+                        req->penalty < 0 ? zx_null() : zx_number(req->penalty),
+                        req->version ? zx_utf8(r, req->version) : zx_null(),
+                        extensions,
+                        handlers,
+                        req->filter ? zx_utf8(r, req->filter) : zx_null(),
+                        zx_number(req->target_number),
+                        zx_number(req->target_generation)};
+    zx_set(r, out, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return out;
+}
+
 static ZxValue metadata_values(ZxRuntime *r, const PdfMetadata *m) {
   ZxValue keys[] = {
       zx_utf8(r, "title"),         zx_utf8(r, "author"),       zx_utf8(r, "subject"),
@@ -1025,6 +1064,8 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "outputIntents"),
                     zx_utf8(r, "outputIntentsComplete"),
                     zx_utf8(r, "pageOutputIntents"),
+                    zx_utf8(r, "requirements"),
+                    zx_utf8(r, "requirementsComplete"),
                     zx_utf8(r, "metadata"),
                     zx_utf8(r, "presentation"),
                     zx_utf8(r, "openActions"),
@@ -1065,6 +1106,8 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       output_intent_values(r, &page),
                       zx_boolean(page.output_intents_complete),
                       zx_boolean(page.page_output_intents),
+                      requirement_values(r, &page),
+                      zx_boolean(page.requirements_complete),
                       metadata_values(r, &page.metadata),
                       presentation_values(r, &page.presentation),
                       link_values(r, page.open_actions, page.open_action_count),
