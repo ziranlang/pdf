@@ -160,6 +160,15 @@ export interface PdfAnnotation {
   opacity: number;
 }
 
+/** Explicit viewer attributes used for optional-content visibility only. */
+export interface PdfView {
+  /** Language tag such as es-PY. */
+  language?: string;
+  name?: string;
+  title?: string;
+  organization?: string;
+}
+
 export interface PdfPage {
   annotations: PdfAnnotation[];
   annotationsComplete: boolean;

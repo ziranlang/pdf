@@ -23,6 +23,15 @@ typedef struct {
   int annotations_complete;
 } PdfPage;
 
+/* Borrowed UTF-8 viewer attributes for optional content. NULL fields are
+ * unspecified. Language is a hyphen-separated language tag. */
+typedef struct {
+  const char *language, *name, *title, *organization;
+} PdfView;
+
+int pdf_read_page_view(const unsigned char *bytes, size_t length, int index, int edge,
+                       const PdfView *view, PdfPage *out);
+
 /* Zero-based page. On success the caller owns the result until pdf_page_clear. */
 int pdf_read_page(const unsigned char *bytes, size_t length, int index, int edge,
                   PdfPage *out);

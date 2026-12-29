@@ -202,8 +202,28 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
   }
   const ZxResource *source = &r->program.resources[index];
   PdfPage page = {0};
-  if (!pdf_read_page(source->bytes, source->length, integer(r, request, "page"),
-                     integer(r, request, "edge"), &page)) {
+  ZxValue options = zx_get(r, request, zx_utf8(r, "view"));
+  char *attributes[4] = {0};
+  int valid = options.type == ZX_VOID || options.type == ZX_OBJECT;
+  if (options.type == ZX_OBJECT) {
+    const char *keys[] = {"language", "name", "title", "organization"};
+    for (int i = 0; i < 4 && valid; ++i) {
+      ZxValue value = zx_get(r, options, zx_utf8(r, keys[i]));
+      if (value.type != ZX_VOID) {
+        valid =
+            value.type == ZX_STRING && (attributes[i] = zx_to_utf8(r, value)) != NULL;
+      }
+    }
+  }
+  PdfView view = {attributes[0], attributes[1], attributes[2], attributes[3]};
+  int ok = valid &&
+           pdf_read_page_view(source->bytes, source->length,
+                              integer(r, request, "page"), integer(r, request, "edge"),
+                              options.type == ZX_OBJECT ? &view : NULL, &page);
+  for (int i = 0; i < 4; ++i) {
+    free(attributes[i]);
+  }
+  if (!ok) {
     return zx_utf8(r, "{}");
   }
   PdfBuffer image = {0};

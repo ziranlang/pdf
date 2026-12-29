@@ -22,5 +22,6 @@ export declare function readObject(
 export declare function readPage(
   arg0: any,
   arg1: number,
-  arg2: number
+  arg2: number,
+  arg3?: any
 ): any | undefined;

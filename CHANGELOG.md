@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Respect PDF layer intents, zoom rules and hidden annotation appearance layers.
+- Respect PDF layer intents, zoom, viewer language and identity, and hidden annotation appearance layers.
 - Read chained ASCIIHex, ASCII85, RunLength, Flate and LZW streams with packed and 16-bit TIFF prediction.
 - Render stitched spot colors and sampled PDF gradients and respect bounds, domain direction and independent endpoint extensions.
 - Open linearized PDFs whose first cross-reference section points forward to the main table.

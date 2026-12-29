@@ -142,6 +142,7 @@ typedef struct {
   size_t pixels;
   unsigned char *layers;
   Node *intent;
+  const PdfView *view;
   Node *transfer_spec;
   Transfer *transfer;
   Node *shading, *shading_resources;
@@ -204,12 +205,132 @@ static int matches_intent(Document *d, Node *config, Node *intent) {
   return 0;
 }
 
+static Node *registered_usage(Canvas *canvas, Node *ref) {
+  Document *d = canvas->d;
+  if (ref->kind != Reference || ref->id <= 0 || ref->id >= d->size ||
+      !canvas->layers[ref->id] || ref->gen != d->xref[ref->id].gen) {
+    return NULL;
+  }
+  return get(d, resolve(d, ref), "Usage");
+}
+
+/* Charge repeated references to long strings against the document work limit. */
+static char *usage_text(Document *d, Node *value) {
+  if (!value || value->kind != String) {
+    return NULL;
+  }
+  d->work += value->len;
+  if (!layer_work(d)) {
+    return NULL;
+  }
+  char *text = decode_text(value);
+  if (!text) {
+    d->error = 1;
+  }
+  return text;
+}
+
+static int user_state(Document *d, Node *user, const PdfView *view) {
+  Node *type = get(d, user, "Type");
+  const char *target = named(type, "Ind")   ? view->name
+                       : named(type, "Ttl") ? view->title
+                       : named(type, "Org") ? view->organization
+                                            : NULL;
+  if (!target || !*target) {
+    return 0;
+  }
+  Node *names = get(d, user, "Name");
+  int array = names && names->kind == Array;
+  for (Node *it = array ? names->first : names; it && layer_work(d);
+       it = array ? it->next : NULL) {
+    char *text = usage_text(d, resolve(d, it));
+    int match = text && !strcmp(text, target);
+    free(text);
+    if (match) {
+      return LayerOn;
+    }
+  }
+  return LayerOff;
+}
+
+static int tag_letter(unsigned char c) {
+  return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+enum { NoMatch, SameLanguage, ExactTag };
+
+static int language_match(Document *d, Node *language, const char *target) {
+  char *tag = usage_text(d, get(d, language, "Lang"));
+  if (!tag) {
+    return NoMatch;
+  }
+  size_t i = 0;
+  int match = NoMatch;
+  while (tag[i] && tag_letter(tag[i]) == tag_letter(target[i])) {
+    if (tag[i] == '-' && i) {
+      match = SameLanguage;
+    }
+    i++;
+  }
+  if (i && !tag[i] && !target[i]) {
+    match = ExactTag;
+  } else if (i && ((!tag[i] && target[i] == '-') || (!target[i] && tag[i] == '-'))) {
+    match = SameLanguage;
+  }
+  free(tag);
+  return match;
+}
+
+/* Exact matches suppress preferred partial matches only within this rule. */
+static int exact_language(Canvas *canvas, Node *groups, Node *categories) {
+  Document *d = canvas->d;
+  if (!canvas->view || !canvas->view->language || !*canvas->view->language) {
+    return 0;
+  }
+  for (Node *it = categories->first; it && layer_work(d); it = it->next) {
+    if (!named(resolve(d, it), "Language")) {
+      continue;
+    }
+    for (Node *ref = groups->first; ref && layer_work(d); ref = ref->next) {
+      Node *language = get(d, registered_usage(canvas, ref), "Language");
+      if (language_match(d, language, canvas->view->language) == ExactTag) {
+        return 1;
+      }
+    }
+    break;
+  }
+  return 0;
+}
+
 /* A View event may consult several categories. Only an explicit
  * recommendation changes the initial state, and OFF wins within a rule. */
-static int usage_state(Document *d, Node *usage, Node *categories, double scale) {
+static int usage_state(Document *d, Node *usage, Node *categories, double scale,
+                       const PdfView *view, int exact) {
   int state = 0;
   for (Node *it = categories->first; it && layer_work(d); it = it->next) {
     Node *category = resolve(d, it);
+    if (view && named(category, "User")) {
+      int result = user_state(d, get(d, usage, "User"), view);
+      if (result == LayerOff) {
+        return LayerOff;
+      }
+      if (result == LayerOn) {
+        state = LayerOn;
+      }
+      continue;
+    }
+    if (view && view->language && *view->language && named(category, "Language")) {
+      Node *language = get(d, usage, "Language");
+      if (language && language->kind == Dict) {
+        int match = language_match(d, language, view->language);
+        if (match != ExactTag && (exact || match != SameLanguage ||
+                                  !named(get(d, language, "Preferred"), "ON"))) {
+          return LayerOff;
+        }
+        state = LayerOn;
+      }
+      continue;
+    }
     if (named(category, "Zoom")) {
       Node *zoom = get(d, usage, "Zoom");
       if (zoom && zoom->kind == Dict) {
@@ -252,13 +373,11 @@ static void apply_usage(Canvas *canvas, Node *rules, double scale) {
     if (!groups || groups->kind != Array || !categories || categories->kind != Array) {
       continue;
     }
+    int exact = exact_language(canvas, groups, categories);
     for (Node *ref = groups->first; ref && layer_work(d); ref = ref->next) {
-      if (ref->kind != Reference || ref->id <= 0 || ref->id >= d->size ||
-          !canvas->layers[ref->id] || ref->gen != d->xref[ref->id].gen) {
-        continue;
-      }
-      Node *usage = get(d, resolve(d, ref), "Usage");
-      int state = usage ? usage_state(d, usage, categories, scale) : 0;
+      Node *usage = registered_usage(canvas, ref);
+      int state =
+          usage ? usage_state(d, usage, categories, scale, canvas->view, exact) : 0;
       if (state) {
         canvas->layers[ref->id] = state;
       }
@@ -2755,7 +2874,8 @@ static void appearances(Painter *p, Node *list) {
   }
 }
 
-static int render_page(Document *d, int index, int edge, PdfPage *page) {
+static int render_page(Document *d, int index, int edge, const PdfView *view,
+                       PdfPage *page) {
   Node *catalog = get(d, d->trailer, "Root"), *tree = get(d, catalog, "Pages");
   page->count = whole(get(d, tree, "Count"), 0);
   PageInfo info = {0};
@@ -2808,7 +2928,7 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   }
   cairo_translate(cr, -box[0], -box[1]);
   cairo_set_line_width(cr, 1);
-  Canvas canvas = {.d = d, .cr = cr};
+  Canvas canvas = {.d = d, .cr = cr, .view = view};
   index_layers(&canvas, get(d, catalog, "OCProperties"), scale);
   Painter p = {.canvas = &canvas, .resources = info.resources};
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
@@ -2862,12 +2982,17 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
 
 int pdf_read_page(const unsigned char *bytes, size_t length, int index, int edge,
                   PdfPage *out) {
+  return pdf_read_page_view(bytes, length, index, edge, NULL, out);
+}
+
+int pdf_read_page_view(const unsigned char *bytes, size_t length, int index, int edge,
+                       const PdfView *view, PdfPage *out) {
   if (!out || index < 0 || edge <= 0 || edge > 4096) {
     return 0;
   }
   Document d = {0};
   PdfPage page = {0};
-  int ok = open_doc(&d, bytes, length) && render_page(&d, index, edge, &page);
+  int ok = open_doc(&d, bytes, length) && render_page(&d, index, edge, view, &page);
   release_doc(&d);
   if (!ok) {
     pdf_page_clear(&page);

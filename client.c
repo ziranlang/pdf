@@ -30,7 +30,7 @@ static zx_value pdf_export_book(zx_value pages, zx_value title, zx_value font,
                  zxv_string(zxv_equal(preview, zxv_boolean(1)) ? "image" : "path"));
 }
 
-static zx_value pdf_read(zx_value source, zx_value page, zx_value edge) {
+static zx_value pdf_read(zx_value source, zx_value page, zx_value edge, zx_value view) {
   if (!zxv_is_number(page) || !zxv_is_number(edge)) {
     return zxv_undefined();
   }
@@ -43,6 +43,9 @@ static zx_value pdf_read(zx_value source, zx_value page, zx_value edge) {
   zxv_set(body, zxv_string("source"), source);
   zxv_set(body, zxv_string("page"), page);
   zxv_set(body, zxv_string("edge"), edge);
+  if (!zxv_equal(view, zxv_undefined())) {
+    zxv_set(body, zxv_string("view"), view);
+  }
   zx_value reply = send_request(body);
   if (!zxv_is_string(reply)) {
     return zxv_undefined();
@@ -85,8 +88,10 @@ static zx_value preview_book(zx_value pages, zx_value font, zx_value layout) {
 static void zx_module_init(void) {
   zxv_type_source(
       "import type { Resource } from 'ziran';\n"
-      "import type { BookPage, BookLayout, PdfPage, PdfObjectField } from './pdf';\n"
-      "export declare function readPage(source: Resource, page: number, edge: number): "
+      "import type { BookPage, BookLayout, PdfPage, PdfView, PdfObjectField } from "
+      "'./pdf';\n"
+      "export declare function readPage(source: Resource, page: number, edge: number, "
+      "view?: PdfView): "
       "PdfPage | undefined;\n"
       "export declare function readObject(source: Resource, objectNumber: number, "
       "model: string, generation?: number): PdfObjectField[] | undefined;\n"

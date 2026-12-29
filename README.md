@@ -20,6 +20,15 @@ export function firstPage(source: Resource) {
 }
 ```
 
+An optional fourth argument supplies viewer attributes for layer selection.
+For example, `readPage(source, 0, 1024, { language: "es-PY", title: "Editor" })`
+applies the document's View rules to that read. Language tags match without
+regard to case. A preferred partial match applies only when no group in the
+rule matches the whole tag. User rules compare `name`, `title` or `organization`
+exactly against decoded PDF text. Missing attributes make no recommendation.
+The reader never queries the host for identity. Layer visibility controls
+presentation only and cannot protect confidential content.
+
 The TypeScript entry re-exports the `ziran/pdf/client` C99 bindings. Each ZX
 provider builds the same `reader.c` with Cairo and zlib. It parses objects,
 extracts text and paints from memory. Providers supply resource bytes and
