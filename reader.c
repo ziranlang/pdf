@@ -248,6 +248,43 @@ static int image_flag(Node *v) {
   return v && v->kind == Boolean && v->number;
 }
 
+static void gray_row(uint32_t *dest, const unsigned char *row, int width) {
+  for (int x = 0; x < width; x++) {
+    dest[x] = 0xff000000u | row[x] * 0x010101u;
+  }
+}
+
+/* An opaque, pixel-aligned scan covering the page needs no temporary surface.
+ * Require a rectangular, full-page clip, not just matching clip extents. */
+static int gray_page(cairo_t *cr, const unsigned char *data, int w, int h) {
+  cairo_surface_t *page = cairo_get_target(cr);
+  cairo_matrix_t m;
+  cairo_get_matrix(cr, &m);
+  if (cairo_status(cr) || cairo_get_operator(cr) != CAIRO_OPERATOR_OVER || m.xx != w ||
+      m.yy != -h || m.xy || m.yx || m.x0 || m.y0 != h ||
+      cairo_image_surface_get_width(page) != w ||
+      cairo_image_surface_get_height(page) != h ||
+      cairo_image_surface_get_format(page) != CAIRO_FORMAT_RGB24) {
+    return 0;
+  }
+  cairo_rectangle_list_t *clip = cairo_copy_clip_rectangle_list(cr);
+  int full = !clip->status && clip->num_rectangles == 1 && clip->rectangles[0].x == 0 &&
+             clip->rectangles[0].y == 0 && clip->rectangles[0].width == 1 &&
+             clip->rectangles[0].height == 1;
+  cairo_rectangle_list_destroy(clip);
+  if (!full) {
+    return 0;
+  }
+  cairo_surface_flush(page);
+  unsigned char *pixels = cairo_image_surface_get_data(page);
+  int stride = cairo_image_surface_get_stride(page);
+  for (int y = 0; y < h; y++) {
+    gray_row((uint32_t *)(pixels + y * stride), data + y * w, w);
+  }
+  cairo_surface_mark_dirty(page);
+  return 1;
+}
+
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
                   Node *mask, int stencil, int interpolate) {
   if (stencil && (bits != 1 || n != 1)) {
@@ -264,6 +301,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   numbers(d, decode, range, 2 * n);
   int masked = numbers(d, mask, bounds, 2 * n);
   int gray = n == 1 && bits == 8 && !masked && range[0] == 0 && range[1] == 1;
+  if (gray && p->s.fill.alpha == 1 && gray_page(p->canvas->cr, data.p, w, h)) {
+    return;
+  }
   uint32_t ink = 255;
   if (stencil) {
     for (int j = 0; j < 3; j++) {
@@ -281,9 +321,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     uint32_t *dest = (uint32_t *)(cairo_image_surface_get_data(surface) +
                                   y * cairo_image_surface_get_stride(surface));
     if (gray) {
-      for (int x = 0; x < w; x++) {
-        dest[x] = 0xff000000u | row[x] * 0x010101u;
-      }
+      gray_row(dest, row, w);
       continue;
     }
     if (stencil) {
