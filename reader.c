@@ -79,7 +79,9 @@ typedef struct {
   double offset, slope;
 } Affine;
 
-typedef struct {
+typedef struct PdfFunction PdfFunction;
+
+struct PdfFunction {
   Calibration *cal;
   int channels, clipped;
   double domain[2], range[8], power;
@@ -87,7 +89,10 @@ typedef struct {
   const unsigned char *samples;
   int size, bits;
   double encode[2], decode[8], maximum;
-} PdfFunction;
+  int parts;
+  double *bounds, *mapping;
+  PdfFunction **children;
+};
 
 typedef struct {
   const unsigned char *bytes;
@@ -407,9 +412,16 @@ static double table_value(const PdfFunction *t, int index, int component) {
   return value / t->maximum;
 }
 
-static PdfFunction *read_function(Document *d, Node *fn, int n) {
+/* A function tree can contain shared indirect objects. Bound both depth
+ * and total expanded nodes so cycles and repeated references stay finite. */
+static PdfFunction *function_node(Document *d, Node *fn, int n, int depth,
+                                  int *remaining) {
+  if (depth > 12 || *remaining <= 0) {
+    return NULL;
+  }
+  (*remaining)--;
   int kind = whole(get(d, fn, "FunctionType"), -1);
-  if (!n || (kind != 0 && kind != 2 && kind != 4)) {
+  if (!n || (kind != 0 && kind != 2 && kind != 3 && kind != 4)) {
     return NULL;
   }
   PdfFunction *t = reserve(d, sizeof *t);
@@ -419,7 +431,7 @@ static PdfFunction *read_function(Document *d, Node *fn, int n) {
   }
   t->channels = n;
   Node *range = get(d, fn, "Range");
-  if (range || kind != 2) {
+  if (range || kind == 0 || kind == 4) {
     if (!exact_numbers(d, range, t->range, 2 * n)) {
       return NULL;
     }
@@ -432,6 +444,35 @@ static PdfFunction *read_function(Document *d, Node *fn, int n) {
   }
   if (kind == 0) {
     return sampled_function(d, fn, t) ? t : NULL;
+  }
+  if (kind == 3) {
+    Node *list = get(d, fn, "Functions");
+    if (!list || list->kind != Array || !list->count || list->count > *remaining) {
+      return NULL;
+    }
+    int count = list->count;
+    t->parts = count;
+    t->bounds = reserve(d, (count + 1) * sizeof(double));
+    t->mapping = reserve(d, 2 * count * sizeof(double));
+    t->children = reserve(d, count * sizeof *t->children);
+    if (!t->bounds || !t->mapping || !t->children ||
+        !exact_numbers(d, get(d, fn, "Bounds"), t->bounds + 1, count - 1) ||
+        !exact_numbers(d, get(d, fn, "Encode"), t->mapping, 2 * count)) {
+      return NULL;
+    }
+    t->bounds[0] = t->domain[0];
+    t->bounds[count] = t->domain[1];
+    Node *item = list->first;
+    for (int i = 0; i < count; i++, item = item->next) {
+      if (t->bounds[i] >= t->bounds[i + 1]) {
+        return NULL;
+      }
+      t->children[i] = function_node(d, resolve(d, item), n, depth + 1, remaining);
+      if (!t->children[i]) {
+        return NULL;
+      }
+    }
+    return t;
   }
   if (kind == 4) {
     t->power = 1;
@@ -452,6 +493,11 @@ static PdfFunction *read_function(Document *d, Node *fn, int n) {
     }
   }
   return t;
+}
+
+static PdfFunction *read_function(Document *d, Node *fn, int n) {
+  int remaining = 1024;
+  return function_node(d, fn, n, 0, &remaining);
 }
 
 static int separation(Document *d, Node *space, Palette *palette) {
@@ -475,8 +521,48 @@ static int separation(Document *d, Node *space, Palette *palette) {
   return 1;
 }
 
+/* Half-open intervals select the next function at an interior bound.
+ * The upper endpoint belongs to the last interval. */
+static int function_part(const PdfFunction *t, double x) {
+  int lo = 0, hi = t->parts;
+  while (hi - lo > 1) {
+    int mid = (lo + hi) / 2;
+    if (x < t->bounds[mid]) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return lo;
+}
+
+static double mapped_input(const PdfFunction *t, int i, double x) {
+  const double *b = t->bounds + i, *e = t->mapping + 2 * i;
+  if (x <= b[0]) {
+    return e[0];
+  }
+  if (x >= b[1]) {
+    return e[1];
+  }
+  return e[0] + (x - b[0]) / (b[1] - b[0]) * (e[1] - e[0]);
+}
+
+static void clip_output(const PdfFunction *t, double *v) {
+  if (t->clipped) {
+    for (int i = 0; i < t->channels; i++) {
+      v[i] = fmin(t->range[2 * i + 1], fmax(t->range[2 * i], v[i]));
+    }
+  }
+}
+
 static void evaluate_function(const PdfFunction *t, double sample, double *v) {
   double x = fmin(t->domain[1], fmax(t->domain[0], sample));
+  if (t->parts) {
+    int i = function_part(t, x);
+    evaluate_function(t->children[i], mapped_input(t, i, x), v);
+    clip_output(t, v);
+    return;
+  }
   int lo = 0, hi = 0;
   if (t->samples) {
     double fraction = (x - t->domain[0]) / (t->domain[1] - t->domain[0]);
@@ -496,10 +582,8 @@ static void evaluate_function(const PdfFunction *t, double sample, double *v) {
     } else {
       v[i] = t->output[i].offset + x * t->output[i].slope;
     }
-    if (t->clipped) {
-      v[i] = fmin(t->range[2 * i + 1], fmax(t->range[2 * i], v[i]));
-    }
   }
+  clip_output(t, v);
 }
 
 static void tint_color(Color *c, const PdfFunction *t, double sample) {

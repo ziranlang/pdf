@@ -43,11 +43,15 @@ Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device
 or calibrated alternates, one-input Type 0 sampled functions with linear
-interpolation, Type 2 interpolation and a bounded affine subset
+interpolation, Type 2 interpolation, Type 3 stitching and a bounded affine subset
 of Type 4 calculators (`dup`, `exch`, `pop`, `roll`, `add`, `sub`, `mul`).
 Large images reuse each decoded tint within the image unless matte removal
 depends on per-pixel opacity. `/None` leaves the background untouched. Gradient tables support up to
-4,096 entries. DeviceN, cubic interpolation, stitching functions, general calculator programs and plate overprinting are unsupported.
+4,096 entries. Stitching functions select the right interval at an internal
+boundary, apply its Encode pair and clip the result to the optional Range.
+Function trees allow 12 nested levels and 1,024 expanded nodes. DeviceN,
+cubic interpolation, general calculator programs and plate overprinting
+are unsupported.
 The shared stream decoder uses zlib for Flate and indexes previously decoded
 phrases for PDF LZW with both EarlyChange settings. Decoding is limited to
 16 filters and 32 MiB per stage. The C99 reader uses libm for these transforms. Little CMS is used
