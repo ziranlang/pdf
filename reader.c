@@ -37,7 +37,24 @@ static void clear_viewport(PdfViewport *v) {
   }
 }
 
+static void clear_text_list(PdfStrings *list) {
+  for (size_t i = 0; i < list->count; i++) {
+    free(list->items[i]);
+  }
+  free(list->items);
+}
+
 static void clear_output_intent(PdfOutputIntent *intent) {
+  PdfProfileReference *ref = intent->reference;
+  if (ref) {
+    free(ref->name);
+    free(ref->space);
+    free(ref->version_hex);
+    free(ref->checksum_hex);
+    clear_text_list(&ref->colorants);
+    clear_text_list(&ref->urls);
+    free(ref);
+  }
   free(intent->identifier);
   free(intent->condition);
   free(intent->registry);
@@ -67,10 +84,7 @@ void pdf_page_clear(PdfPage *page) {
   free(m->producer);
   free(m->pdfx_version);
   free(m->language);
-  for (size_t i = 0; i < m->apple_keywords.count; i++) {
-    free(m->apple_keywords.items[i]);
-  }
-  free(m->apple_keywords.items);
+  clear_text_list(&m->apple_keywords);
   for (size_t i = 0; i < page->open_action_count; i++) {
     clear_link(page->open_actions + i);
   }
@@ -396,6 +410,87 @@ static int output_profile(Document *d, Node *stream, PdfOutputProfile *profile) 
   return 1;
 }
 
+static char *profile_bytes(Node *v, size_t *bytes, int *complete, unsigned type,
+                           size_t length) {
+  if (!v) {
+    return NULL;
+  }
+  char *text = NULL;
+  if (v->kind == String && v->len && v->len <= *bytes &&
+      (!length || v->len == length)) {
+    *bytes -= v->len;
+    text = field_string(v, type);
+  }
+  if (!text) {
+    *complete = 0;
+  }
+  return text;
+}
+
+/* Preserve colorant positions as a unit. A damaged URL may be skipped without
+ * changing the order of the other candidate locations. Never open a filespec. */
+static void profile_list(Document *d, Node *a, PdfStrings *list, int urls,
+                         size_t *bytes, int *complete) {
+  if (!a) {
+    return;
+  }
+  if (a->kind != Array || a->count > 256 || (urls && !a->count)) {
+    *complete = 0;
+    return;
+  }
+  if (!a->count) {
+    return;
+  }
+  list->items = calloc(a->count, sizeof *list->items);
+  if (!list->items) {
+    *complete = 0;
+    return;
+  }
+  for (Node *it = a->first; it; it = it->next) {
+    Node *v = resolve(d, it);
+    char *text = NULL;
+    if (urls) {
+      if (dictionary_type(d, v, "Filespec") && named(get(d, v, "FS"), "URL")) {
+        Node *f = get(d, v, "F");
+        text = profile_bytes(f, bytes, complete, PT_STRING_ASCII, 0);
+      }
+    } else if (v && v->kind == Name && v->len <= *bytes) {
+      text = note_string(v, bytes, complete);
+    }
+    if (text) {
+      list->items[list->count++] = text;
+    } else {
+      *complete = 0;
+      if (!urls) {
+        clear_text_list(list);
+        *list = (PdfStrings){0};
+        return;
+      }
+    }
+  }
+}
+
+static void profile_reference(Document *d, Node *dict, PdfOutputIntent *out,
+                              size_t *bytes, int *complete) {
+  if (dict->kind != Dict || !(out->reference = calloc(1, sizeof *out->reference))) {
+    *complete = 0;
+    return;
+  }
+  PdfProfileReference *ref = out->reference;
+  ref->name =
+      metadata_text(optional_field(d, dict, "ProfileName", complete), bytes, complete);
+  ref->space = profile_bytes(optional_field(d, dict, "ProfileCS", complete), bytes,
+                             complete, PT_STRING_ASCII, 0);
+  ref->version_hex = profile_bytes(optional_field(d, dict, "ICCVersion", complete),
+                                   bytes, complete, PT_STRING_BYTE, 0);
+  ref->checksum_hex = profile_bytes(optional_field(d, dict, "CheckSum", complete),
+                                    bytes, complete, PT_STRING_BYTE, 16);
+  profile_list(d, optional_field(d, dict, "ColorantTable", complete), &ref->colorants,
+               0, bytes, complete);
+  profile_list(d, optional_field(d, dict, "URLs", complete), &ref->urls, 1, bytes,
+               complete);
+}
+
 static int output_intent(Document *d, Node *dict, PdfOutputIntent *out, size_t *bytes,
                          PdfPage *page, Node **profiles) {
   int *complete = &page->output_intents_complete;
@@ -435,8 +530,11 @@ static int output_intent(Document *d, Node *dict, PdfOutputIntent *out, size_t *
       *complete = 0;
     }
   }
-  if (optional_field(d, dict, "DestOutputProfileRef", complete) ||
-      optional_field(d, dict, "MixingHints", complete) ||
+  Node *ref = optional_field(d, dict, "DestOutputProfileRef", complete);
+  if (ref) {
+    profile_reference(d, ref, out, bytes, complete);
+  }
+  if (optional_field(d, dict, "MixingHints", complete) ||
       optional_field(d, dict, "SpectralData", complete)) {
     *complete = 0;
   }

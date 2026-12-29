@@ -614,14 +614,31 @@ static ZxValue output_profile_values(ZxRuntime *r, const PdfOutputProfile *p) {
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
 
+static ZxValue profile_reference_values(ZxRuntime *r, const PdfProfileReference *ref) {
+  if (!ref) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "name"),       zx_utf8(r, "colorSpace"),
+                    zx_utf8(r, "versionHex"), zx_utf8(r, "checksumHex"),
+                    zx_utf8(r, "colorants"),  zx_utf8(r, "urls")};
+  ZxValue values[] = {ref->name ? zx_utf8(r, ref->name) : zx_null(),
+                      ref->space ? zx_utf8(r, ref->space) : zx_null(),
+                      ref->version_hex ? zx_utf8(r, ref->version_hex) : zx_null(),
+                      ref->checksum_hex ? zx_utf8(r, ref->checksum_hex) : zx_null(),
+                      string_values(r, &ref->colorants),
+                      string_values(r, &ref->urls)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
 static ZxValue output_intent_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue result = zx_array(r, NULL, 0);
   if (!page->output_intent_count) {
     return result;
   }
-  ZxValue keys[] = {zx_utf8(r, "subtype"),   zx_utf8(r, "identifier"),
-                    zx_utf8(r, "condition"), zx_utf8(r, "registry"),
-                    zx_utf8(r, "info"),      zx_utf8(r, "profile")};
+  ZxValue keys[] = {
+      zx_utf8(r, "subtype"),         zx_utf8(r, "identifier"), zx_utf8(r, "condition"),
+      zx_utf8(r, "registry"),        zx_utf8(r, "info"),       zx_utf8(r, "profile"),
+      zx_utf8(r, "profileReference")};
   for (size_t i = 0; i < page->output_intent_count; i++) {
     const PdfOutputIntent *o = page->output_intents + i;
     ZxValue values[] = {zx_utf8(r, o->subtype),
@@ -629,7 +646,8 @@ static ZxValue output_intent_values(ZxRuntime *r, const PdfPage *page) {
                         o->condition ? zx_utf8(r, o->condition) : zx_null(),
                         o->registry ? zx_utf8(r, o->registry) : zx_null(),
                         o->info ? zx_utf8(r, o->info) : zx_null(),
-                        output_profile_values(r, &o->profile)};
+                        output_profile_values(r, &o->profile),
+                        profile_reference_values(r, o->reference)};
     zx_set(r, result, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }

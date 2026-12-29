@@ -255,10 +255,17 @@ class, version, device space, component ranges and stream identity. Encoded and
 decoded byte counts are separate from the optional `declaredLength` hint.
 Profile inspection does not validate every tag or change the page raster.
 
-`outputIntentsComplete` is false for malformed entries, unsupported external
-profiles, non-device alternates, mixing hints, spectral data, or more than 64
-intents or 1 MiB of intent text. A bad profile leaves its condition available.
-The reader opens no external files or URLs.
+An external ICC `profileReference` exposes the declared name, color space,
+version and checksum bytes as `versionHex` and `checksumHex`, ordered colorant
+names and URLs. The reader treats `/F` strings in `/FS /URL` file specifications
+as untrusted text. It opens no external files or URLs and cannot verify the
+external profile against its declared checksum.
+
+`outputIntentsComplete` is false for malformed entries, non-device alternates,
+mixing hints, spectral data, or more than 64 intents, 1 MiB of intent text or
+256 entries per colorant or URL list. The reader drops an invalid colorant
+list to preserve channel positions and skips individual malformed URLs.
+A bad profile leaves its condition available.
 
 ### Drawing measurements
 

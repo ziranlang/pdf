@@ -225,6 +225,12 @@ typedef struct {
 } PdfOutputProfile;
 
 typedef struct {
+  char *name, *space, *version_hex, *checksum_hex;
+  PdfStrings colorants, urls;
+} PdfProfileReference;
+
+typedef struct {
+  PdfProfileReference *reference;
   const char *subtype;
   char *identifier, *condition, *registry, *info;
   PdfOutputProfile profile;

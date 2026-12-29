@@ -628,7 +628,18 @@ export interface PdfOutputProfile {
   declaredLength: number | null;
 }
 
+/** Declared external profile metadata. URLs are passive, untrusted strings. */
+export interface PdfProfileReference {
+  name: string | null;
+  colorSpace: string | null;
+  versionHex: string | null;
+  checksumHex: string | null;
+  colorants: string[];
+  urls: string[];
+}
+
 export interface PdfOutputIntent {
+  profileReference: PdfProfileReference | null;
   subtype: "GTS_PDFX" | "GTS_PDFA1" | "ISO_PDFE1";
   identifier: string;
   condition: string | null;
