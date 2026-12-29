@@ -820,6 +820,20 @@ static void gradient_stop(Gradient *g, const PdfFunction *fn, double pos,
                                    stop.rgb[2]);
 }
 
+/* Equal endpoints alone cannot prove that a sampled or stitched function
+ * is constant. For affine outputs every channel must have zero slope. */
+static int constant_output(const PdfFunction *fn) {
+  if (fn->parts || fn->samples) {
+    return 0;
+  }
+  for (int i = 0; i < fn->channels; i++) {
+    if (fn->output[i].slope != 0) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 /* Emit adjacent intervals separately. Two stops at the same position
  * preserve a discontinuity instead of blending across the join. */
 static int gradient_interval(Gradient *g, const PdfFunction *fn, double start,
@@ -827,7 +841,7 @@ static int gradient_interval(Gradient *g, const PdfFunction *fn, double start,
   if (g->remaining < 2 || fn->size > 4096) {
     return 0;
   }
-  if (a == b || start == end) {
+  if (a == b || start == end || constant_output(fn)) {
     gradient_stop(g, fn, start, a);
     gradient_stop(g, fn, end, b);
     g->remaining -= 2;
