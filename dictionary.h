@@ -479,11 +479,7 @@ static void tiff_row(unsigned char *row, int columns, int colors, int bits) {
 }
 
 /* Check the complete row geometry before decoding in place. */
-static int unfilter(Document *d, Node *stream, unsigned char *bytes, size_t *length) {
-  Node *params = get(d, stream, "DecodeParms");
-  if (params && params->kind == Array) {
-    params = at(d, params, 0);
-  }
+static int unfilter(Document *d, Node *params, unsigned char *bytes, size_t *length) {
   int predictor = whole(get(d, params, "Predictor"), 1);
   if (predictor == 1) {
     return 1;
@@ -535,6 +531,108 @@ static int unfilter(Document *d, Node *stream, unsigned char *bytes, size_t *len
   return 1;
 }
 
+typedef struct {
+  unsigned char *data;
+  size_t used, capacity;
+} FilterBuffer;
+
+static int filter_space(FilterBuffer *out, size_t count) {
+  if (count > 33554432 - out->used) {
+    return 0;
+  }
+  if (out->used + count <= out->capacity) {
+    return 1;
+  }
+  size_t cap = out->capacity ? out->capacity : 16384;
+  while (cap < out->used + count) {
+    cap *= 2;
+  }
+  unsigned char *p = realloc(out->data, cap);
+  if (!p) {
+    return 0;
+  }
+  out->data = p;
+  out->capacity = cap;
+  return 1;
+}
+
+static int flate_decode(Cursor in, FilterBuffer *out) {
+  z_stream z = {0};
+  z.next_in = (Bytef *)in.p;
+  z.avail_in = in.end - in.p;
+  if (inflateInit(&z) != Z_OK) {
+    return 0;
+  }
+  int result = Z_OK;
+  while (result == Z_OK && filter_space(out, 1)) {
+    z.next_out = out->data + out->used;
+    z.avail_out = out->capacity - out->used;
+    result = inflate(&z, Z_NO_FLUSH);
+    out->used = z.total_out;
+  }
+  inflateEnd(&z);
+  return result == Z_STREAM_END;
+}
+
+/* Each LZW phrase already appears in the decoded bytes as the previous
+ * phrase followed by the first byte of its successor. Offsets stay valid
+ * when the output grows, and clear codes simply reset the table frontier. */
+static int lzw_decode(Cursor in, FilterBuffer *out, int early) {
+  if (early != 0 && early != 1) {
+    return 0;
+  }
+  uint32_t offsets[4096];
+  uint16_t lengths[4096];
+  unsigned bits = 0;
+  int available = 0, width = 9, next = 258, previous = 0;
+  for (;;) {
+    while (available < width) {
+      if (in.p == in.end) {
+        return 0;
+      }
+      bits = (bits << 8) | *in.p++;
+      available += 8;
+    }
+    available -= width;
+    int code = (bits >> available) & ((1u << width) - 1);
+    if (code == 257) {
+      return 1;
+    }
+    if (code == 256) {
+      width = 9;
+      next = 258;
+      previous = 0;
+      continue;
+    }
+    if (code > next || (code == next && !previous)) {
+      return 0;
+    }
+    int length = code < 256 ? 1 : code == next ? previous + 1 : lengths[code];
+    if (!filter_space(out, length)) {
+      return 0;
+    }
+    unsigned char *dst = out->data + out->used;
+    if (code < 256) {
+      *dst = (unsigned char)code;
+    } else if (code == next) {
+      memcpy(dst, dst - previous, previous);
+      dst[previous] = dst[0];
+    } else {
+      memcpy(dst, out->data + offsets[code], length);
+    }
+    if (previous && next < 4096) {
+      offsets[next] = out->used - previous;
+      lengths[next] = previous + 1;
+      next++;
+      if (width < 12 && next + early == (1 << width)) {
+        width++;
+      }
+    }
+    previous = length;
+    out->used += length;
+  }
+}
+
 static Cursor payload(Document *d, Node *s) {
   if (!s || s->kind != Stream) {
     return (Cursor){0};
@@ -542,46 +640,48 @@ static Cursor payload(Document *d, Node *s) {
   if (s->decoded.p) {
     return s->decoded;
   }
-  Node *filter = get(d, s, "Filter");
-  if (!filter) {
+  Node *filters = get(d, s, "Filter");
+  if (!filters) {
     return s->bytes;
   }
-  if (filter->kind == Array && filter->count == 1) {
-    filter = at(d, filter, 0);
-  }
-  if (!named(filter, "FlateDecode") && !named(filter, "Fl")) {
+  Node *params = get(d, s, "DecodeParms");
+  int count = filters->kind == Array ? filters->count : 1;
+  if (count < 1 || count > 16 ||
+      (params && params->kind != Null &&
+       (params->kind == Array ? params->count != count
+                              : count != 1 || params->kind != Dict))) {
     return (Cursor){0};
   }
-  z_stream z = {0};
-  z.next_in = (Bytef *)s->bytes.p;
-  z.avail_in = s->bytes.end - s->bytes.p;
-  if (inflateInit(&z) != Z_OK) {
-    return (Cursor){0};
-  }
-  size_t cap = 16384;
-  unsigned char *data = NULL;
-  int result = Z_OK;
-  while (result == Z_OK && cap <= 33554432) {
-    unsigned char *buf = realloc(data, cap);
-    if (!buf) {
-      break;
+  Cursor in = s->bytes;
+  unsigned char *previous = NULL;
+  for (int i = 0; i < count; i++) {
+    Node *filter = filters->kind == Array ? at(d, filters, i) : filters;
+    Node *options = params && params->kind == Array ? at(d, params, i) : params;
+    FilterBuffer out = {0};
+    int ok = 0;
+    if (named(filter, "FlateDecode") || named(filter, "Fl")) {
+      ok = flate_decode(in, &out);
+    } else if (named(filter, "LZWDecode") || named(filter, "LZW")) {
+      Node *early = get(d, options, "EarlyChange");
+      ok = lzw_decode(in, &out, early ? whole(early, -1) : 1);
     }
-    data = buf;
-    z.next_out = data + z.total_out;
-    z.avail_out = cap - z.total_out;
-    result = inflate(&z, Z_NO_FLUSH);
-    cap *= 2;
-  }
-  inflateEnd(&z);
-  size_t length = z.total_out;
-  if (result == Z_STREAM_END && unfilter(d, s, data, &length)) {
-    unsigned char *dst = reserve(d, length + 1);
-    if (dst) {
-      memcpy(dst, data, length);
-      s->decoded = (Cursor){dst, dst + length};
+    free(previous);
+    if (!ok || (options && options->kind != Null && options->kind != Dict) ||
+        !unfilter(d, options, out.data, &out.used) ||
+        !filter_space(&out, out.used ? 0 : 1)) {
+      free(out.data);
+      return (Cursor){0};
     }
+    previous = out.data;
+    in = (Cursor){previous, previous + out.used};
   }
-  free(data);
+  size_t length = in.end - in.p;
+  unsigned char *dst = reserve(d, length + 1);
+  if (dst) {
+    memcpy(dst, in.p, length);
+    s->decoded = (Cursor){dst, dst + length};
+  }
+  free(previous);
   return s->decoded;
 }
 

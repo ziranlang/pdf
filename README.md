@@ -29,7 +29,8 @@ Poppler nor qpdf. Android uses the Cairo build from `modules/paint/prepare-andro
 and web uses `tools/web/cairo.sh`.
 
 The reader handles classic and stream cross-references, compressed objects,
-incremental updates, Flate streams with PNG or TIFF prediction, vector paths, basic Latin text, Type 3
+incremental updates, ordered Flate and LZW filters with PNG or TIFF
+prediction, vector paths, basic Latin text, Type 3
 characters, forms, selected images and annotation appearances. Indexed images
 and vector colors share the reader's device gray, RGB and CMYK conversion
 and string or stream lookup tables. CalGray and CalRGB use source gamma,
@@ -47,7 +48,9 @@ of Type 4 calculators (`dup`, `exch`, `pop`, `roll`, `add`, `sub`, `mul`).
 Large images reuse each decoded tint within the image unless matte removal
 depends on per-pixel opacity. `/None` leaves the background untouched. Gradient tables support up to
 4,096 entries. DeviceN, cubic interpolation, stitching functions, general calculator programs and plate overprinting are unsupported.
-The C99 reader uses libm for these transforms. Little CMS is used
+The shared stream decoder uses zlib for Flate and indexes previously decoded
+phrases for PDF LZW with both EarlyChange settings. Decoding is limited to
+16 filters and 32 MiB per stage. The C99 reader uses libm for these transforms. Little CMS is used
 only to regenerate independent reference swatches. Nonzero BlackPoint,
 ICC profiles and rendering-intent mapping are unsupported. Cairo A8 surfaces handle one-bit explicit
 image masks and separate DeviceGray soft masks (1, 2, 4 or 8 bits), preserving
