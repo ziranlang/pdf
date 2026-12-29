@@ -444,6 +444,14 @@ static cairo_surface_t *image_opacity(Painter *p, Node *s, int binary, int w, in
   return surface;
 }
 
+static uint32_t opaque_pixel(const Color *c) {
+  uint32_t pixel = 255;
+  for (int j = 0; j < 3; j++) {
+    pixel = (pixel << 8) | (unsigned)round(255 * c->rgb[j]);
+  }
+  return pixel;
+}
+
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
                   Node *mask, int stencil, int interpolate, Node *soft,
                   Palette palette) {
@@ -494,9 +502,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   }
   uint32_t ink = 255;
   if (stencil) {
-    for (int j = 0; j < 3; j++) {
-      ink = (ink << 8) | (unsigned)round(255 * p->s.fill.rgb[j]);
-    }
+    ink = opaque_pixel(&p->s.fill);
   }
   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
   if (cairo_surface_status(surface)) {
@@ -507,10 +513,35 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     return;
   }
   int max = (1 << bits) - 1;
+  /* Decode each possible raw index once. Matte removal depends on each
+   * pixel's opacity, so it must still precede the palette lookup below. */
+  uint32_t pixels[256];
+  int indexed = palette.bytes && !matted && (size_t)w * h > (size_t)max;
+  if (indexed) {
+    for (int s = 0; s <= max; s++) {
+      Color c = {0};
+      indexed_color(&c, palette, range[0] + s * (range[1] - range[0]) / max);
+      int hidden = masked && s >= bounds[0] && s <= bounds[1];
+      pixels[s] = hidden ? 0 : opaque_pixel(&c);
+    }
+  }
   for (int y = 0; y < h; y++) {
     const unsigned char *row = data.p + y * (size / h);
     uint32_t *dest = (uint32_t *)(cairo_image_surface_get_data(surface) +
                                   y * cairo_image_surface_get_stride(surface));
+    if (indexed) {
+      if (bits == 8) {
+        for (int x = 0; x < w; x++) {
+          dest[x] = pixels[row[x]];
+        }
+      } else {
+        for (int x = 0; x < w; x++) {
+          int bit = x * bits;
+          dest[x] = pixels[(row[bit / 8] >> (8 - bits - bit % 8)) & max];
+        }
+      }
+      continue;
+    }
     if (gray) {
       gray_row(dest, row, w);
       continue;
@@ -558,11 +589,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       } else {
         color(&c, samples, n);
       }
-      uint32_t pixel = 255;
-      for (int j = 0; j < 3; j++) {
-        pixel = (pixel << 8) | (unsigned)round(255 * c.rgb[j]);
-      }
-      dest[x] = hidden ? 0 : pixel;
+      dest[x] = hidden ? 0 : opaque_pixel(&c);
     }
   }
   cairo_surface_mark_dirty(surface);
