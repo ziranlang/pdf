@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read slideshow timing and transition settings, and speed up links in legacy destination dictionaries.
 - Read opening destinations, facing pages and viewer preferences, and speed up links in large destination trees.
 - Read article regions in page and thread order, and speed up repeated links.
 - Read bookmark trees, styles and embedded PDF targets without opening files, and speed up named links.

@@ -120,6 +120,14 @@ typedef struct {
 } PdfArticle;
 
 typedef struct {
+  const char *style;
+  double duration, scale;
+  int vertical, outward, direction, opaque;
+} PdfTransition;
+
+typedef struct {
+  double advance_after;
+  PdfTransition transition;
   const char *layout, *mode, *window_mode, *side;
   int right_to_left, facing_page, hide_toolbar, hide_menubar, hide_window_ui;
   int fit_window, center_window, display_doc_title, complete;

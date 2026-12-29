@@ -253,6 +253,13 @@ uses `NonFullScreenPageMode` when the document opens in full screen.
 The view and print rectangles use the selected page boxes and default to
 `CropBox`. Invalid preferences set `presentation.complete` to false.
 
+`presentation.advanceAfter` gives the page dwell time in seconds. Zero
+means immediate advance and null means manual navigation. `transition`
+describes the effect on entry, or is null when absent. The effect duration
+is independent of the dwell time. Only applicable style parameters are
+interpreted. A stationary Fly effect has a null direction. The host controls
+playback and navigation. Reading a page starts no timers.
+
 `openActions` lists the opening destination or navigation sequence starting
 from page zero. Unsupported or broken actions clear `openActionsComplete`.
 The reader leaves the requested raster unchanged. It never executes actions,

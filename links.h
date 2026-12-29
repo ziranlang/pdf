@@ -29,6 +29,8 @@ typedef struct {
   size_t capacity, remaining, target_steps, total;
   Node *name_leaf, **name_pairs;
   int indexed_names;
+  Node **legacy_slots;
+  unsigned legacy_mask;
   Node *range_kids;
   DestinationRange *ranges;
   int range_count;
@@ -293,6 +295,56 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
   return NULL;
 }
 
+/* Catalog Dests is an unordered dictionary. Keep the first definition of
+ * each decoded name and resolve only the selected value, as raw_field does. */
+static Node **legacy_slot(LinkReader *r, const char *key) {
+  unsigned hash = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)key; *p; p++) {
+    hash = (hash ^ *p) * 16777619u;
+  }
+  for (;;) {
+    if (++r->d->work > 5000000) {
+      r->d->error = 1;
+      return NULL;
+    }
+    Node **slot = r->legacy_slots + (hash++ & r->legacy_mask);
+    if (!*slot || !strcmp((*slot)->key, key)) {
+      return slot;
+    }
+  }
+}
+
+static Node *legacy_destination(LinkReader *r, const char *key) {
+  Document *d = r->d;
+  Node *dict = get(d, r->catalog, "Dests");
+  if (!dict || dict->kind != Dict || dict->count < 32 || dict->count > 4096 ||
+      !r->total) {
+    return get(d, dict, key);
+  }
+  if (!r->legacy_slots) {
+    unsigned size = 64;
+    while (size < 2u * dict->count) {
+      size *= 2;
+    }
+    r->legacy_slots = reserve(d, size * sizeof *r->legacy_slots);
+    if (!r->legacy_slots) {
+      return NULL;
+    }
+    r->legacy_mask = size - 1;
+    for (Node *v = dict->first; v; v = v->next) {
+      Node **slot = legacy_slot(r, v->key);
+      if (!slot) {
+        return NULL;
+      }
+      if (!*slot) {
+        *slot = v;
+      }
+    }
+  }
+  Node **slot = legacy_slot(r, key);
+  return slot ? resolve(d, *slot) : NULL;
+}
+
 static int destination(LinkReader *r, Node *dest, PdfLink *link) {
   Document *d = r->d;
   Node *catalog = r->catalog;
@@ -304,7 +356,7 @@ static int destination(LinkReader *r, Node *dest, PdfLink *link) {
       return 0;
     }
     dest = dest->kind == Name
-               ? get(d, get(d, catalog, "Dests"), dest->str)
+               ? legacy_destination(r, dest->str)
                : destination_name(r, get(d, get(d, catalog, "Names"), "Dests"), dest);
     if (dest && dest->kind == Dict) {
       dest = get(d, dest, "D");

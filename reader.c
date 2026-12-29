@@ -187,6 +187,81 @@ static int presentation_choice(Document *d, Node *owner, const char *key,
   return 0;
 }
 
+static double presentation_seconds(Document *d, Node *owner, const char *key,
+                                   double absent, PdfPresentation *p) {
+  Node *value = presentation_field(d, owner, key, p);
+  if (!value) {
+    return absent;
+  }
+  if (!numeric(value) || !isfinite(value->number) || value->number < 0) {
+    p->complete = 0;
+    return absent;
+  }
+  return value->number;
+}
+
+/* Dur is the dwell time. Trans describes the effect entering this page.
+ * Neither is inherited. Only interpret parameters used by the chosen style. */
+static void page_transition(Document *d, Node *leaf, PdfPresentation *p) {
+  static const char *const styles[] = {"R",        "Split",   "Blinds", "Box",  "Wipe",
+                                       "Dissolve", "Glitter", "Fly",    "Push", "Cover",
+                                       "Uncover",  "Fade",    NULL};
+  static const char *const dimensions[] = {"H", "V", NULL};
+  static const char *const motions[] = {"I", "O", NULL};
+  p->advance_after = presentation_seconds(d, leaf, "Dur", -1, p);
+  Node *dict = presentation_field(d, leaf, "Trans", p);
+  if (!dict) {
+    return;
+  }
+  Node *type = presentation_field(d, dict, "Type", p);
+  if (dict->kind != Dict || (type && !named(type, "Trans"))) {
+    p->complete = 0;
+    return;
+  }
+  PdfTransition *t = &p->transition;
+  t->style = styles[presentation_choice(d, dict, "S", styles, p)];
+  t->duration = presentation_seconds(d, dict, "D", 1, p);
+  t->scale = 1;
+  int split = !strcmp(t->style, "Split"), fly = !strcmp(t->style, "Fly");
+  if (split || !strcmp(t->style, "Blinds")) {
+    t->vertical = presentation_choice(d, dict, "Dm", dimensions, p);
+  }
+  if (split || fly || !strcmp(t->style, "Box")) {
+    t->outward = presentation_choice(d, dict, "M", motions, p);
+  }
+  if (fly) {
+    Node *scale = presentation_field(d, dict, "SS", p);
+    Node *opaque = presentation_field(d, dict, "B", p);
+    if (scale && (!numeric(scale) || !isfinite(scale->number))) {
+      p->complete = 0;
+    } else {
+      t->scale = num(scale, 1);
+    }
+    if (opaque && opaque->kind != Boolean) {
+      p->complete = 0;
+    } else {
+      t->opaque = opaque && opaque->number;
+    }
+  }
+  int wipe = !strcmp(t->style, "Wipe"), glitter = !strcmp(t->style, "Glitter");
+  if (wipe || glitter || fly || !strcmp(t->style, "Push") ||
+      !strcmp(t->style, "Cover") || !strcmp(t->style, "Uncover")) {
+    Node *angle = presentation_field(d, dict, "Di", p);
+    if (fly && named(angle, "None") && t->scale != 1) {
+      t->direction = -1;
+    } else if (angle) {
+      double a = angle->number;
+      if (angle->kind == Integer &&
+          (a == 0 || a == 270 || (wipe && (a == 90 || a == 180)) ||
+           (glitter && a == 315))) {
+        t->direction = (int)a;
+      } else {
+        p->complete = 0;
+      }
+    }
+  }
+}
+
 /* Resolve a spread for this page without changing the requested raster. Odd
  * (one-based) pages occupy the declared side. Binding determines its neighbor. */
 static void pdf_presentation(Document *d, Node *catalog, PdfPage *page, int requested) {
@@ -3409,6 +3484,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, catalog, info.page, notes, page, requested);
   pdf_presentation(d, catalog, page, requested);
+  page_transition(d, info.page, &page->presentation);
   pdf_open_actions(d, catalog, page);
   pdf_outlines(d, catalog, page, requested);
   pdf_articles(d, catalog, info.page, page, requested);

@@ -408,8 +408,35 @@ export interface PdfArticle {
 export type PdfWindowMode =
   "UseNone" | "UseOutlines" | "UseThumbs" | "UseOC" | "UseAttachments";
 
+export interface PdfTransition {
+  style:
+    | "R"
+    | "Split"
+    | "Blinds"
+    | "Box"
+    | "Wipe"
+    | "Dissolve"
+    | "Glitter"
+    | "Fly"
+    | "Push"
+    | "Cover"
+    | "Uncover"
+    | "Fade";
+  /** Transition time in seconds. */
+  duration: number;
+  vertical: boolean;
+  outward: boolean;
+  /** Degrees counterclockwise, or null for a stationary Fly effect. */
+  direction: number | null;
+  scale: number;
+  opaque: boolean;
+}
+
 /** Passive document preferences resolved for the requested page. */
 export interface PdfPresentation {
+  /** Seconds before advancing, or null for manual navigation. */
+  advanceAfter: number | null;
+  transition: PdfTransition | null;
   layout:
     | "SinglePage"
     | "OneColumn"

@@ -389,6 +389,24 @@ static ZxValue box_values(ZxRuntime *r, const double *box) {
   return zx_array(r, values, 4);
 }
 
+static ZxValue transition_values(ZxRuntime *r, const PdfTransition *t) {
+  if (!t->style) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "style"),     zx_utf8(r, "duration"),
+                    zx_utf8(r, "vertical"),  zx_utf8(r, "outward"),
+                    zx_utf8(r, "direction"), zx_utf8(r, "scale"),
+                    zx_utf8(r, "opaque")};
+  ZxValue values[] = {zx_utf8(r, t->style),
+                      zx_number(t->duration),
+                      zx_boolean(t->vertical),
+                      zx_boolean(t->outward),
+                      t->direction < 0 ? zx_null() : zx_number(t->direction),
+                      zx_number(t->scale),
+                      zx_boolean(t->opaque)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
 static ZxValue presentation_values(ZxRuntime *r, const PdfPresentation *p) {
   ZxValue keys[] = {zx_utf8(r, "layout"),       zx_utf8(r, "mode"),
                     zx_utf8(r, "windowMode"),   zx_utf8(r, "rightToLeft"),
@@ -398,7 +416,8 @@ static ZxValue presentation_values(ZxRuntime *r, const PdfPresentation *p) {
                     zx_utf8(r, "centerWindow"), zx_utf8(r, "displayDocTitle"),
                     zx_utf8(r, "windowTitle"),  zx_utf8(r, "viewArea"),
                     zx_utf8(r, "viewClip"),     zx_utf8(r, "printArea"),
-                    zx_utf8(r, "printClip"),    zx_utf8(r, "complete")};
+                    zx_utf8(r, "printClip"),    zx_utf8(r, "advanceAfter"),
+                    zx_utf8(r, "transition"),   zx_utf8(r, "complete")};
   ZxValue values[] = {zx_utf8(r, p->layout),
                       zx_utf8(r, p->mode),
                       zx_utf8(r, p->window_mode),
@@ -416,6 +435,8 @@ static ZxValue presentation_values(ZxRuntime *r, const PdfPresentation *p) {
                       box_values(r, p->view_clip),
                       box_values(r, p->print_area),
                       box_values(r, p->print_clip),
+                      p->advance_after < 0 ? zx_null() : zx_number(p->advance_after),
+                      transition_values(r, &p->transition),
                       zx_boolean(p->complete)};
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
