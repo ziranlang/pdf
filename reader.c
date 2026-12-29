@@ -702,6 +702,14 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   /* Decode each possible raw index once. Matte removal depends on each
    * pixel's opacity, so it must still precede the palette lookup below. */
   uint32_t pixels[256];
+  /* Direct Lab diagrams often reuse colors across scanlines. Cache by the
+   * complete raw triple, including any color-key result. Matte depends on
+   * per-pixel alpha and indexed images already have their own table. */
+  int cache_lab = palette.cal && palette.cal->lab && n == 3 && bits == 8 && !matted;
+  uint32_t tags[256];
+  if (cache_lab) {
+    memset(tags, 0, sizeof tags);
+  }
   int indexed = (palette.bytes || (palette.cal && n == 1)) && !matted &&
                 (size_t)w * h > (size_t)max;
   if (indexed) {
@@ -762,6 +770,17 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
                                         y * cairo_image_surface_get_stride(opacity)
                                   : NULL;
     for (int x = 0; x < w; x++) {
+      unsigned slot = 0;
+      if (cache_lab) {
+        const unsigned char *v = row + 3 * x;
+        uint32_t tag = 0x1000000u | (v[0] << 16) | (v[1] << 8) | v[2];
+        slot = (tag * 2654435761u) >> 24;
+        if (tags[slot] == tag) {
+          dest[x] = pixels[slot];
+          continue;
+        }
+        tags[slot] = tag;
+      }
       int hidden = masked;
       double samples[4];
       for (int i = 0; i < n; i++) {
@@ -790,6 +809,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
         color(&c, samples, n);
       }
       dest[x] = hidden ? 0 : opaque_pixel(&c);
+      if (cache_lab) {
+        pixels[slot] = dest[x];
+      }
     }
   }
   cairo_surface_mark_dirty(surface);
