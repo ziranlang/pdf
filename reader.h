@@ -31,7 +31,7 @@ typedef struct {
 typedef struct {
   int count;
   double width, height;
-  char *text;
+  char *text, *label;
   cairo_surface_t *surface;
   PdfAnnotation *annotations;
   size_t annotation_count;

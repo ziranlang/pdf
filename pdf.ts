@@ -219,6 +219,10 @@ export interface PdfFile {
 }
 
 export interface PdfPage {
+  /** Logical page label. Without a label tree, the one-based page number. */
+  label: string;
+  /** False when the requested label is malformed or exceeds reader limits. */
+  labelComplete: boolean;
   annotations: PdfAnnotation[];
   annotationsComplete: boolean;
   files: PdfFile[];

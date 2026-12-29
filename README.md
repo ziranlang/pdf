@@ -121,6 +121,17 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Page labels
+
+`label` is the logical page label for the requested zero-based index. It uses
+one-based decimal numbers when the catalog omits `PageLabels`. Number trees
+can restart numbering, supply Unicode prefixes and select decimal, Roman or
+repeated-letter numbering. A prefix without a numbering style stands alone.
+`labelComplete` distinguishes a valid empty label from a failed lookup. The
+reader follows up to 32 tree levels with up to 4,096 children per branch and
+returns at most 4,096 UTF-8 bytes per label. An invalid or oversized label
+returns an empty string with `labelComplete` false.
+
 ### File metadata
 
 `files` contains one record per association, in embedded-file name tree,

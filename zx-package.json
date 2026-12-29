@@ -26,6 +26,7 @@
       "reader.h",
       "annotations.h",
       "files.h",
+      "labels.h",
       "dictionary.h",
       "objects.h",
       "object_model.inc",

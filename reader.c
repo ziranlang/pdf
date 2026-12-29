@@ -2,6 +2,7 @@
 #include "annotations.h"
 #include "objects.h"
 #include "files.h"
+#include "labels.h"
 #include "glyphs.inc"
 
 void pdf_page_clear(PdfPage *page) {
@@ -29,6 +30,7 @@ void pdf_page_clear(PdfPage *page) {
     cairo_surface_destroy(page->surface);
   }
   free(page->text);
+  free(page->label);
   *page = (PdfPage){0};
 }
 
@@ -2912,10 +2914,12 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
                        PdfPage *page) {
   Node *catalog = get(d, d->trailer, "Root"), *tree = get(d, catalog, "Pages");
   page->count = whole(get(d, tree, "Count"), 0);
+  int requested = index;
   PageInfo info = {0};
   if (index >= page->count || !page_tree(d, tree, &index, (PageInfo){0}, &info, 0)) {
     return 0;
   }
+  page->label = page_label(d, catalog, requested, page->count);
   double box[4], crop[4];
   if (!numbers(d, info.media, box, 4)) {
     return 0;

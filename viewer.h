@@ -318,7 +318,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "annotations"),
                     zx_utf8(r, "annotationsComplete"),
                     zx_utf8(r, "files"),
-                    zx_utf8(r, "filesComplete")};
+                    zx_utf8(r, "filesComplete"),
+                    zx_utf8(r, "label"),
+                    zx_utf8(r, "labelComplete")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -327,7 +329,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       annotation_values(r, &page),
                       zx_boolean(page.annotations_complete),
                       file_values(r, &page),
-                      zx_boolean(page.files_complete)};
+                      zx_boolean(page.files_complete),
+                      zx_utf8(r, page.label ? page.label : ""),
+                      zx_boolean(page.label != NULL)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);
