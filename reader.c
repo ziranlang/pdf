@@ -141,6 +141,7 @@ typedef struct {
   SoftMask *masks;
   size_t pixels;
   unsigned char *layers;
+  Node *intent;
   Node *transfer_spec;
   Transfer *transfer;
   Node *shading, *shading_resources;
@@ -159,9 +160,115 @@ typedef struct {
   cairo_path_t *letters;
 } Painter;
 
+enum { LayerOn = 1, LayerOff, CheckedOn, CheckedOff, Ignored };
+
+static int layer_work(Document *d) {
+  if (++d->work > 5000000) {
+    d->error = 1;
+    return 0;
+  }
+  return 1;
+}
+
+static int accepts_intent(Document *d, Node *config, const char *name) {
+  if (!config || config->kind == Null) {
+    return !strcmp(name, "View");
+  }
+  if (config->kind != Array) {
+    return named(config, "All") || named(config, name);
+  }
+  for (Node *it = config->first; it && layer_work(d); it = it->next) {
+    Node *item = resolve(d, it);
+    if (named(item, "All") || named(item, name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int matches_intent(Document *d, Node *config, Node *intent) {
+  if (!intent || intent->kind == Null) {
+    return accepts_intent(d, config, "View");
+  }
+  if (intent->kind == Name) {
+    return accepts_intent(d, config, intent->str);
+  }
+  if (intent->kind == Array) {
+    for (Node *it = intent->first; it && layer_work(d); it = it->next) {
+      Node *item = resolve(d, it);
+      if (item && item->kind == Name && accepts_intent(d, config, item->str)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* A View event may consult several categories. Only an explicit
+ * recommendation changes the initial state, and OFF wins within a rule. */
+static int usage_state(Document *d, Node *usage, Node *categories, double scale) {
+  int state = 0;
+  for (Node *it = categories->first; it && layer_work(d); it = it->next) {
+    Node *category = resolve(d, it);
+    if (named(category, "Zoom")) {
+      Node *zoom = get(d, usage, "Zoom");
+      if (zoom && zoom->kind == Dict) {
+        if (scale < num(get(d, zoom, "min"), 0) ||
+            scale >= num(get(d, zoom, "max"), INFINITY)) {
+          return LayerOff;
+        }
+        state = LayerOn;
+      }
+      continue;
+    }
+    const char *key = named(category, "View")     ? "ViewState"
+                      : named(category, "Print")  ? "PrintState"
+                      : named(category, "Export") ? "ExportState"
+                                                  : NULL;
+    if (key) {
+      Node *value = get(d, get(d, usage, category->str), key);
+      if (named(value, "OFF")) {
+        return LayerOff;
+      }
+      if (named(value, "ON")) {
+        state = LayerOn;
+      }
+    }
+  }
+  return state;
+}
+
+static void apply_usage(Canvas *canvas, Node *rules, double scale) {
+  Document *d = canvas->d;
+  if (!rules || rules->kind != Array) {
+    return;
+  }
+  for (Node *it = rules->first; it && layer_work(d); it = it->next) {
+    Node *rule = resolve(d, it);
+    if (!named(get(d, rule, "Event"), "View")) {
+      continue;
+    }
+    Node *groups = get(d, rule, "OCGs"), *categories = get(d, rule, "Category");
+    if (!groups || groups->kind != Array || !categories || categories->kind != Array) {
+      continue;
+    }
+    for (Node *ref = groups->first; ref && layer_work(d); ref = ref->next) {
+      if (ref->kind != Reference || ref->id <= 0 || ref->id >= d->size ||
+          !canvas->layers[ref->id] || ref->gen != d->xref[ref->id].gen) {
+        continue;
+      }
+      Node *usage = get(d, resolve(d, ref), "Usage");
+      int state = usage ? usage_state(d, usage, categories, scale) : 0;
+      if (state) {
+        canvas->layers[ref->id] = state;
+      }
+    }
+  }
+}
+
 /* Index the catalog once by indirect object identity. Zero means the
  * group is unregistered and therefore unaffected by this configuration. */
-static void index_layers(Canvas *canvas, Node *properties) {
+static void index_layers(Canvas *canvas, Node *properties, double scale) {
   Document *d = canvas->d;
   Node *registered = get(d, properties, "OCGs");
   if (!registered || registered->kind != Array || !registered->count) {
@@ -169,7 +276,9 @@ static void index_layers(Canvas *canvas, Node *properties) {
   }
   Node *config = get(d, properties, "D");
   Node *lists[] = {registered, get(d, config, "ON"), get(d, config, "OFF")};
-  unsigned char states[] = {named(get(d, config, "BaseState"), "OFF") ? 2 : 1, 1, 2};
+  unsigned char states[] = {named(get(d, config, "BaseState"), "OFF") ? LayerOff
+                                                                      : LayerOn,
+                            LayerOn, LayerOff};
   canvas->layers = reserve(d, d->size);
   if (!canvas->layers) {
     return;
@@ -189,11 +298,24 @@ static void index_layers(Canvas *canvas, Node *properties) {
       }
     }
   }
+  canvas->intent = get(d, config, "Intent");
+  apply_usage(canvas, get(d, config, "AS"), scale);
 }
 
+/* Resolve intent once per referenced group. Ignored operands must not
+ * satisfy AnyOn or become false under Not. */
 static int layer_on(Canvas *canvas, Node *group) {
-  return group && group->id >= 0 && group->id < canvas->d->size &&
-         canvas->layers[group->id] != 2;
+  if (!group || group->id < 0 || group->id >= canvas->d->size) {
+    return 0;
+  }
+  unsigned char *state = &canvas->layers[group->id];
+  if (*state == LayerOn || *state == LayerOff) {
+    Node *intent = get(canvas->d, group, "Intent");
+    *state = !matches_intent(canvas->d, canvas->intent, intent) ? Ignored
+             : *state == LayerOn                                ? CheckedOn
+                                                                : CheckedOff;
+  }
+  return *state == Ignored ? Ignored : *state != CheckedOff;
 }
 
 static int expression(Canvas *canvas, Node *v, int depth) {
@@ -212,11 +334,16 @@ static int expression(Canvas *canvas, Node *v, int depth) {
   if (negate ? v->count != 2 : !all && !named(op, "Or")) {
     return -1;
   }
+  int used = 0;
   for (Node *it = v->first->next; it; it = it->next) {
     int value = expression(canvas, resolve(d, it), depth + 1);
     if (value < 0) {
       return -1;
     }
+    if (value == Ignored) {
+      continue;
+    }
+    used = 1;
     if (negate) {
       return !value;
     }
@@ -224,7 +351,7 @@ static int expression(Canvas *canvas, Node *v, int depth) {
       return value;
     }
   }
-  return all;
+  return used ? all : Ignored;
 }
 
 static int visible(Canvas *canvas, Node *oc) {
@@ -241,7 +368,7 @@ static int visible(Canvas *canvas, Node *oc) {
   }
   Node *ve = get(d, oc, "VE");
   if (ve) {
-    return expression(canvas, ve, 0) == 1;
+    return expression(canvas, ve, 0) > 0;
   }
   Node *groups = get(d, oc, "OCGs"), *policy = get(d, oc, "P");
   if (!groups || groups->kind == Null || (groups->kind == Array && !groups->count)) {
@@ -249,18 +376,23 @@ static int visible(Canvas *canvas, Node *oc) {
   }
   int all = named(policy, "AllOn") || named(policy, "AllOff");
   int off = named(policy, "AnyOff") || named(policy, "AllOff");
-  int array = groups->kind == Array;
+  int used = 0, array = groups->kind == Array;
   for (Node *it = array ? groups->first : groups; it; it = array ? it->next : NULL) {
     if (++d->work > 5000000) {
       d->error = 1;
       return 0;
     }
-    int match = layer_on(canvas, resolve(d, it)) != off;
+    int value = layer_on(canvas, resolve(d, it));
+    if (value == Ignored) {
+      continue;
+    }
+    used = 1;
+    int match = value != off;
     if (match != all) {
       return match;
     }
   }
-  return all;
+  return !used || all;
 }
 
 static void color(Color *c, double *v, int n) {
@@ -2672,7 +2804,7 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   cairo_translate(cr, -box[0], -box[1]);
   cairo_set_line_width(cr, 1);
   Canvas canvas = {.d = d, .cr = cr};
-  index_layers(&canvas, get(d, catalog, "OCProperties"));
+  index_layers(&canvas, get(d, catalog, "OCProperties"), scale);
   Painter p = {.canvas = &canvas, .resources = info.resources};
   p.s.fill.alpha = p.s.stroke.alpha = p.s.scale = 1;
   p.s.fill.components = p.s.stroke.components = 1;
