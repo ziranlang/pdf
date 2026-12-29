@@ -63,6 +63,17 @@ typedef struct {
 } PdfStrings;
 
 typedef struct {
+  const char *state;
+  int object_number, generation, fitted;
+  size_t decoded_length;
+  double bounds[4], rect[4];
+} PdfWidgetIcon;
+
+typedef struct {
+  PdfWidgetIcon icons[3];
+  int icon_count, fit_bounds;
+  const char *scale_when, *scale_type;
+  double alignment[2];
   int rotation, text_position;
   char border_color[8], background_color[8];
   char *caption, *rollover_caption, *down_caption;

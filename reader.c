@@ -2950,8 +2950,12 @@ static void appearances(Painter *p, Node *list) {
     if (!visible(p->canvas, get(d, note, "OC"))) {
       continue;
     }
-    Node *s = get(d, get(d, note, "AP"), "N"), *state = get(d, note, "AS");
-    if (s && s->kind == Dict && state && state->kind == Name) {
+    Node *s = get(d, get(d, note, "AP"), "N");
+    if (!s) {
+      continue;
+    }
+    Node *state = get(d, note, "AS");
+    if (s->kind == Dict && state && state->kind == Name) {
       s = get(d, s, state->str);
     }
     /* The selected appearance is itself a Form XObject. Its layer can

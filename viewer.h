@@ -219,6 +219,27 @@ static ZxValue widget_strings(ZxRuntime *r, const PdfStrings *list) {
   return values;
 }
 
+static ZxValue box_values(ZxRuntime *r, const double *box);
+
+static ZxValue widget_icons_zx(ZxRuntime *r, const PdfWidgetAppearance *a) {
+  ZxValue icons = zx_array(r, NULL, 0);
+  for (int i = 0; i < a->icon_count; i++) {
+    const PdfWidgetIcon *icon = &a->icons[i];
+    ZxValue keys[] = {zx_utf8(r, "state"),      zx_utf8(r, "objectNumber"),
+                      zx_utf8(r, "generation"), zx_utf8(r, "decodedLength"),
+                      zx_utf8(r, "bounds"),     zx_utf8(r, "fittedRect")};
+    ZxValue values[] = {zx_utf8(r, icon->state),
+                        zx_number(icon->object_number),
+                        zx_number(icon->generation),
+                        zx_number(icon->decoded_length),
+                        box_values(r, icon->bounds),
+                        icon->fitted ? box_values(r, icon->rect) : zx_null()};
+    zx_set(r, icons, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return icons;
+}
+
 static ZxValue widget_appearance_zx(ZxRuntime *r, const PdfWidgetAppearance *a) {
   if (!a) {
     return zx_null();
@@ -226,14 +247,23 @@ static ZxValue widget_appearance_zx(ZxRuntime *r, const PdfWidgetAppearance *a) 
   ZxValue keys[] = {zx_utf8(r, "rotation"),        zx_utf8(r, "borderColor"),
                     zx_utf8(r, "backgroundColor"), zx_utf8(r, "caption"),
                     zx_utf8(r, "rolloverCaption"), zx_utf8(r, "downCaption"),
-                    zx_utf8(r, "textPosition")};
-  ZxValue values[] = {zx_number(a->rotation),
-                      zx_utf8(r, a->border_color),
-                      zx_utf8(r, a->background_color),
-                      zx_utf8(r, a->caption ? a->caption : ""),
-                      zx_utf8(r, a->rollover_caption ? a->rollover_caption : ""),
-                      zx_utf8(r, a->down_caption ? a->down_caption : ""),
-                      zx_number(a->text_position)};
+                    zx_utf8(r, "textPosition"),    zx_utf8(r, "icons"),
+                    zx_utf8(r, "scaleWhen"),       zx_utf8(r, "scaleType"),
+                    zx_utf8(r, "iconAlignment"),   zx_utf8(r, "fitBounds")};
+  ZxValue values[] = {
+      zx_number(a->rotation),
+      zx_utf8(r, a->border_color),
+      zx_utf8(r, a->background_color),
+      zx_utf8(r, a->caption ? a->caption : ""),
+      zx_utf8(r, a->rollover_caption ? a->rollover_caption : ""),
+      zx_utf8(r, a->down_caption ? a->down_caption : ""),
+      zx_number(a->text_position),
+      widget_icons_zx(r, a),
+      zx_utf8(r, a->scale_when),
+      zx_utf8(r, a->scale_type),
+      zx_array(r, (ZxValue[]){zx_number(a->alignment[0]), zx_number(a->alignment[1])},
+               2),
+      zx_boolean(a->fit_bounds)};
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
 

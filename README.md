@@ -139,7 +139,20 @@ in counterclockwise quarter turns expressed in degrees, border and background
 colors, normal, rollover and pressed captions, and the PDF text position code.
 Empty colors indicate transparency or absence. These settings belong to the
 individual widget. Reading them leaves the normal appearance stream intact.
-Icon streams and icon scaling rules are outside this interface.
+
+`appearance.icons` lists the supplied normal, rollover and down Form streams.
+Each entry records the reference, decoded byte count and transformed bounds.
+The reader reuses the most recently decoded icon geometry within a page.
+`scaleWhen` selects always (`A`), oversized (`B`), undersized (`S`) or never
+(`N`). `scaleType` selects proportional (`P`) or independent (`A`) scaling.
+`iconAlignment` defaults to the center. `fitBounds` enables the full rectangle
+instead of the area inside the border.
+
+For icon-only and overlaid layouts, `fittedRect` gives the unclipped icon
+rectangle in page user space after widget rotation. It is null for caption-only
+and split layouts, which have no icon area or require caption metrics, and for
+empty areas. The page renderer uses the authored normal appearance. These
+fields do not generate missing appearances or simulate input events.
 
 `values` and `defaults` keep missing values distinct from empty strings.
 `appearanceState` records the widget's own state even when it differs from the

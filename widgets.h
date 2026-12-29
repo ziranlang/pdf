@@ -13,6 +13,10 @@ typedef struct {
 typedef struct {
   Document *d;
   Node *form;
+  /* Shared button artwork can have different alignment on every widget. */
+  Node *last_icon;
+  double icon_bounds[4];
+  size_t icon_length;
   FieldMember *members;
   int slots;
   size_t bytes, items, work;
@@ -182,6 +186,135 @@ static int choice_options(FormReader *r, Node *options, Node *indices, PdfWidget
   return ok;
 }
 
+static int appearance_bounds(Document *d, Node *form, double *bounds);
+
+static int widget_icons(FormReader *r, Node *mk, PdfWidgetAppearance *a) {
+  Document *d = r->d;
+  int ok = 1;
+  Node *fit = field_value(d, &mk, 1, "IF", &ok);
+  if (fit && fit->kind != Dict) {
+    return 0;
+  }
+  Node *when = field_value(d, &fit, 1, "SW", &ok);
+  Node *scale = field_value(d, &fit, 1, "S", &ok);
+  Node *align = field_value(d, &fit, 1, "A", &ok);
+  Node *full = field_value(d, &fit, 1, "FB", &ok);
+  a->scale_when = !when || named(when, "A") ? "A"
+                  : named(when, "B")        ? "B"
+                  : named(when, "S")        ? "S"
+                  : named(when, "N")        ? "N"
+                                            : NULL;
+  a->scale_type = !scale || named(scale, "P") ? "P" : named(scale, "A") ? "A" : NULL;
+  if (!a->scale_when || !a->scale_type || (full && full->kind != Boolean)) {
+    return 0;
+  }
+  a->fit_bounds = full && full->number;
+  a->alignment[0] = a->alignment[1] = 0.5;
+  if (align && (align->count != 2 || !numbers(d, align, a->alignment, 2))) {
+    return 0;
+  }
+  for (int i = 0; i < 2; ++i) {
+    if (!(a->alignment[i] >= 0 && a->alignment[i] <= 1)) {
+      return 0;
+    }
+  }
+  const char *keys[] = {"I", "RI", "IX"};
+  const char *states[] = {"normal", "rollover", "down"};
+  for (int i = 0; i < 3; i++) {
+    Node *ref = raw_field(d, mk, keys[i]);
+    if (!ref || ref->kind == Null) {
+      continue;
+    }
+    Node *form = resolve(d, ref);
+    if (form && form->kind == Null) {
+      continue;
+    }
+    if (ref->kind != Reference || !form || form->kind != Stream) {
+      return 0;
+    }
+    if (form != r->last_icon) {
+      if (!named(get(d, form, "Subtype"), "Form")) {
+        return 0;
+      }
+      Node *box = field_value(d, &form, 1, "BBox", &ok);
+      Node *matrix = field_value(d, &form, 1, "Matrix", &ok);
+      double bounds[4];
+      if (!ok || !box || box->count != 4 || (matrix && matrix->count != 6) ||
+          !appearance_bounds(d, form, bounds)) {
+        return 0;
+      }
+      for (int j = 0; j < 4; j++) {
+        if (!isfinite(bounds[j])) {
+          return 0;
+        }
+      }
+      Cursor bytes = payload(d, form);
+      if (!bytes.p) {
+        return 0;
+      }
+      memcpy(r->icon_bounds, bounds, sizeof bounds);
+      r->icon_length = bytes.end - bytes.p;
+      r->last_icon = form;
+    }
+    PdfWidgetIcon *icon = &a->icons[a->icon_count++];
+    memcpy(icon->bounds, r->icon_bounds, sizeof icon->bounds);
+    icon->state = states[i];
+    icon->object_number = ref->id;
+    icon->generation = ref->gen;
+    icon->decoded_length = r->icon_length;
+  }
+  return ok;
+}
+
+/* Icon-only and overlaid captions share the entire button face. Split
+ * layouts need caption metrics before their available area is known. */
+static void fit_widget_icons(PdfWidgetAppearance *a, const PdfAnnotation *note) {
+  if (!a || !a->icon_count || (a->text_position != 1 && a->text_position != 6)) {
+    return;
+  }
+  const double *r = note->rect;
+  double w = fabs(r[2] - r[0]), h = fabs(r[3] - r[1]);
+  double inset = a->fit_bounds ? 0 : note->border < 0 ? 1 : note->border;
+  int swap = a->rotation == 90 || a->rotation == 270;
+  double width = (swap ? h : w) - 2 * inset, height = (swap ? w : h) - 2 * inset;
+  if (!(width > 0 && height > 0)) {
+    return;
+  }
+  for (int i = 0; i < a->icon_count; i++) {
+    PdfWidgetIcon *icon = &a->icons[i];
+    double iw = icon->bounds[2] - icon->bounds[0],
+           ih = icon->bounds[3] - icon->bounds[1];
+    char mode = a->scale_when[0];
+    if (mode == 'A' || (mode == 'B' && (iw > width || ih > height)) ||
+        (mode == 'S' && iw < width && ih < height)) {
+      if (a->scale_type[0] == 'P') {
+        double factor = fmin(width / iw, height / ih);
+        iw *= factor;
+        ih *= factor;
+      } else {
+        iw = width;
+        ih = height;
+      }
+    }
+    double x = inset + (width - iw) * a->alignment[0];
+    double y = inset + (height - ih) * a->alignment[1];
+    double left = a->rotation == 90    ? w - y - ih
+                  : a->rotation == 180 ? w - x - iw
+                  : a->rotation == 270 ? y
+                                       : x;
+    double bottom = a->rotation == 90    ? x
+                    : a->rotation == 180 ? h - y - ih
+                    : a->rotation == 270 ? h - x - iw
+                                         : y;
+    icon->rect[0] = fmin(r[0], r[2]) + left;
+    icon->rect[1] = fmin(r[1], r[3]) + bottom;
+    icon->rect[2] = icon->rect[0] + (swap ? ih : iw);
+    icon->rect[3] = icon->rect[1] + (swap ? iw : ih);
+    icon->fitted = isfinite(icon->rect[0]) && isfinite(icon->rect[1]) &&
+                   isfinite(icon->rect[2]) && isfinite(icon->rect[3]);
+  }
+}
+
 /* Highlight and MK belong to this annotation, even when the field and
  * its inherited values are shared with other widgets. */
 static int widget_appearance(FormReader *r, Node *widget, PdfWidget *w) {
@@ -240,7 +373,7 @@ static int widget_appearance(FormReader *r, Node *widget, PdfWidget *w) {
   a->down_caption = field_text(r, field_value(d, &mk, 1, "AC", &ok), String, &ok);
   Node *position = field_value(d, &mk, 1, "TP", &ok);
   a->text_position = position ? whole(position, -1) : 0;
-  return ok && a->text_position >= 0 && a->text_position <= 6;
+  return ok && a->text_position >= 0 && a->text_position <= 6 && widget_icons(r, mk, a);
 }
 
 static int read_widget(FormReader *r, Node *widget, PdfWidget *w) {
@@ -357,6 +490,7 @@ static void append_widget(FormReader *r, Node *catalog, Node *v, PdfPage *page,
   }
   PdfWidget w = {.annotation = index};
   if (read_widget(r, v, &w)) {
+    fit_widget_icons(w.appearance, &page->annotations[index]);
     page->widgets[page->widget_count++] = w;
   } else {
     clear_widget(&w);

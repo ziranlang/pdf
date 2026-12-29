@@ -4,7 +4,7 @@
 
 - Read annotation border styles, cloud effects, line endings, leader dimensions and caption placement.
 
-- Speed up dense PDF forms and read field names, values, flags, choices, widget colors, rotation and button captions.
+- Speed up dense PDF forms and read field names, values, flags, choices, widget colors, rotation, button captions and fitted icon bounds.
 - Read nested PDF page layouts, print boxes and physical units, and speed up pages with many internal links.
 
 - Read PDF link chains, named navigation commands, local and remote destinations and URI targets.

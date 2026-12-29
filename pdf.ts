@@ -289,8 +289,23 @@ export interface PdfLink {
   highlight: "I" | "N" | "O" | "P";
 }
 
-/** Read-only AcroForm data in page annotation order. */
+export interface PdfWidgetIcon {
+  state: string;
+  objectNumber: number;
+  generation: number;
+  decodedLength: number;
+  /** Form bounds after its own matrix. */
+  bounds: number[];
+  /** Unclipped page rectangle for icon-only or overlaid layouts, otherwise null. */
+  fittedRect: number[] | null;
+}
+
 export interface PdfWidgetAppearance {
+  icons: PdfWidgetIcon[];
+  scaleWhen: string;
+  scaleType: string;
+  iconAlignment: number[];
+  fitBounds: boolean;
   /** Counterclockwise degrees relative to the page, normalized to 0..359. */
   rotation: number;
   borderColor: string;

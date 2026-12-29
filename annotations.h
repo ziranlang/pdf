@@ -433,9 +433,7 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     Node *v = notes[index];
     Node *subtype = get(d, v, "Subtype");
     int widget = named(subtype, "Widget");
-    if (widget) {
-      append_widget(&form, catalog, v, page, (int)index);
-    } else if (named(subtype, "Link")) {
+    if (!widget && named(subtype, "Link")) {
       read_link(&links, v, (int)index, requested);
     }
     PdfAnnotation *a = &page->annotations[index];
@@ -476,6 +474,7 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     annotation_color(d, get(d, v, "C"), a->color);
     if (widget) {
       read_border(d, v, 0, a, &coordinates, &page->annotations_complete);
+      append_widget(&form, catalog, v, page, (int)index);
     } else {
       read_geometry(d, v, subtype, a, &coordinates, &page->annotations_complete);
     }
