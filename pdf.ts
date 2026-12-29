@@ -158,6 +158,24 @@ export interface PdfAnnotation {
   subject: string;
   created: string;
   opacity: number;
+  language: string;
+  blendMode: string;
+  /** Original markup for display as untrusted data. */
+  richContents: string;
+  intent: string;
+  replyType: string;
+  icon: string;
+  state: string;
+  stateModel: string;
+  /** Parent tree key, or -1 when absent. */
+  structureParent: number;
+  /** Explicit nonstroking opacity, or -1 when absent. */
+  fillOpacity: number;
+  /** Indices in this page's annotations, or -1 when unlinked. */
+  popup: number;
+  popupParent: number;
+  inReplyTo: number;
+  open: boolean;
 }
 
 /** Explicit viewer attributes used for optional-content visibility only. */

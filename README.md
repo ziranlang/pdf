@@ -108,8 +108,18 @@ subject, creation and modification strings, opacity, border width and color.
 Strings default to empty and dates retain their PDF representation. Border width
 is negative when absent. Colors use `#rrggbb` with approximate CMYK conversion.
 
+`popup`, `popupParent` and `inReplyTo` index the same page's `annotations`
+array from zero. Missing or unresolved links use -1. A valid reply defaults
+to `replyType` of `R`, while `Group` identifies a grouped annotation.
+`richContents` preserves untrusted XML markup from a string or decoded stream.
+The reader exposes the annotation language, icon, intent, state and state
+model, initial open flag, explicit blend mode and nonstroking opacity.
+`structureParent` and `fillOpacity` use -1 for absent entries. These fields
+describe the annotation dictionary independently of its appearance stream.
+
 No attachment or action is opened. `annotationsComplete` is false when reading
-fails or the page exceeds 1,024 entries or 1 MiB of annotation strings.
+fails, the declared annotation type or page is inconsistent, a link cannot
+be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
 ### Inspect structured objects
 

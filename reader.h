@@ -10,7 +10,12 @@ typedef struct {
   unsigned flags;
   char *name, *contents, *modified, *author, *subject;
   char color[8], *created;
-  double border, opacity;
+  double border, opacity, fill_opacity;
+  char *language, *blend_mode, *rich_contents, *intent, *reply_type;
+  char *icon, *state, *state_model;
+  int structure_parent, open;
+  /* Zero-based indices into the returned page annotations, or -1. */
+  int popup, popup_parent, in_reply_to;
 } PdfAnnotation;
 
 typedef struct {

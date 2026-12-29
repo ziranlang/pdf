@@ -314,8 +314,9 @@ static Node *parse(Document *d, Cursor *c, int depth, int content) {
   }
   if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.') {
     v->kind = Integer;
-    double m = 1;
-    int digits = 0;
+    /* Scale the decimal significand once. Repeated multiplication by
+     * 0.1 perturbs even exactly representable values such as 0.75. */
+    int decimals = 0, digits = 0;
     if (ch == '-' || ch == '+') {
       p++;
     }
@@ -329,12 +330,24 @@ static Node *parse(Document *d, Cursor *c, int depth, int content) {
         return NULL;
       }
       digits++;
-      if (v->kind == Integer) {
-        v->number = 10 * v->number + (b - '0');
-      } else {
-        m *= .1;
-        v->number += m * (b - '0');
+      if (v->kind == Real) {
+        if (v->number >= 1e17) {
+          continue;
+        }
+        decimals++;
       }
+      v->number = 10 * v->number + (b - '0');
+    }
+    if (decimals) {
+      while (decimals > 300 && v->number != 0) {
+        v->number /= 1e300;
+        decimals -= 300;
+      }
+      double divisor = 1;
+      while (decimals-- > 0 && v->number != 0) {
+        divisor *= 10;
+      }
+      v->number /= divisor;
     }
     if (!digits || v->number > 9007199254740991.) {
       return NULL;

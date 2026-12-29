@@ -13,6 +13,14 @@ void pdf_page_clear(PdfPage *page) {
     free(a->author);
     free(a->subject);
     free(a->created);
+    free(a->language);
+    free(a->blend_mode);
+    free(a->rich_contents);
+    free(a->intent);
+    free(a->reply_type);
+    free(a->icon);
+    free(a->state);
+    free(a->state_model);
   }
   free(page->annotations);
   if (page->surface) {
@@ -2965,7 +2973,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   p.s = initial;
   cairo_new_path(cr);
   Node *notes = get(d, info.page, "Annots");
-  pdf_annotations(d, notes, page);
+  pdf_annotations(d, info.page, notes, page);
   appearances(&p, notes);
   if (canvas.gradient) {
     cairo_pattern_destroy(canvas.gradient);

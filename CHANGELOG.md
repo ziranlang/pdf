@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read PDF comment threads, popup links, rich text, review states and annotation styling.
 - Respect PDF layer intents, zoom, viewer language and identity, and hidden annotation appearance layers.
 - Read chained ASCIIHex, ASCII85, RunLength, Flate and LZW streams with packed and 16-bit TIFF prediction.
 - Render stitched spot colors and sampled PDF gradients and respect bounds, domain direction and independent endpoint extensions.

@@ -113,11 +113,19 @@ static int integer(ZxRuntime *r, ZxValue object, const char *key) {
 
 static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue notes = zx_array(r, NULL, 0);
-  ZxValue keys[] = {
-      zx_utf8(r, "subtype"), zx_utf8(r, "rect"),        zx_utf8(r, "flags"),
-      zx_utf8(r, "name"),    zx_utf8(r, "contents"),    zx_utf8(r, "modified"),
-      zx_utf8(r, "color"),   zx_utf8(r, "borderWidth"), zx_utf8(r, "author"),
-      zx_utf8(r, "subject"), zx_utf8(r, "created"),     zx_utf8(r, "opacity")};
+  ZxValue keys[] = {zx_utf8(r, "subtype"),         zx_utf8(r, "rect"),
+                    zx_utf8(r, "flags"),           zx_utf8(r, "name"),
+                    zx_utf8(r, "contents"),        zx_utf8(r, "modified"),
+                    zx_utf8(r, "color"),           zx_utf8(r, "borderWidth"),
+                    zx_utf8(r, "author"),          zx_utf8(r, "subject"),
+                    zx_utf8(r, "created"),         zx_utf8(r, "opacity"),
+                    zx_utf8(r, "language"),        zx_utf8(r, "blendMode"),
+                    zx_utf8(r, "richContents"),    zx_utf8(r, "intent"),
+                    zx_utf8(r, "replyType"),       zx_utf8(r, "icon"),
+                    zx_utf8(r, "state"),           zx_utf8(r, "stateModel"),
+                    zx_utf8(r, "structureParent"), zx_utf8(r, "fillOpacity"),
+                    zx_utf8(r, "popup"),           zx_utf8(r, "popupParent"),
+                    zx_utf8(r, "inReplyTo"),       zx_utf8(r, "open")};
   for (size_t i = 0; i < page->annotation_count; ++i) {
     const PdfAnnotation *a = &page->annotations[i];
     ZxValue rect[] = {zx_number(a->rect[0]), zx_number(a->rect[1]),
@@ -133,7 +141,21 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
                         zx_utf8(r, a->author ? a->author : ""),
                         zx_utf8(r, a->subject ? a->subject : ""),
                         zx_utf8(r, a->created ? a->created : ""),
-                        zx_number(a->opacity)};
+                        zx_number(a->opacity),
+                        zx_utf8(r, a->language ? a->language : ""),
+                        zx_utf8(r, a->blend_mode ? a->blend_mode : ""),
+                        zx_utf8(r, a->rich_contents ? a->rich_contents : ""),
+                        zx_utf8(r, a->intent ? a->intent : ""),
+                        zx_utf8(r, a->reply_type ? a->reply_type : ""),
+                        zx_utf8(r, a->icon ? a->icon : ""),
+                        zx_utf8(r, a->state ? a->state : ""),
+                        zx_utf8(r, a->state_model ? a->state_model : ""),
+                        zx_number(a->structure_parent),
+                        zx_number(a->fill_opacity),
+                        zx_number(a->popup),
+                        zx_number(a->popup_parent),
+                        zx_number(a->in_reply_to),
+                        zx_boolean(a->open)};
     zx_set(r, notes, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }
