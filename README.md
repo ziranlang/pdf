@@ -94,8 +94,17 @@ marked-content replacement wins over the structure lookup and covers nested form
 advances are unchanged. This preserves content order and does not reconstruct
 logical reading order.
 
+The `sh` operator paints free-form and lattice triangle meshes (Types 4 and 5).
+The reader samples pixel centers, interpolates vertex values and then evaluates
+any color functions. It composites shared edges once under opacity and masks.
+The reader limits a mesh to 1,048,576 vertices and a lattice row to 65,536.
+Mesh surfaces share the page image budget. Triangle bounding boxes can cover
+up to 134,217,728 device pixels in total per page. Patch meshes (Types 6 and 7)
+and optional mesh edge antialiasing remain unsupported.
+
 Each page retains its last gradient pattern for reuse with the same shading
-and resource dictionary. The transform, clip and opacity apply on each draw.
+and resource dictionary. A mesh raster also requires the same transform.
+The clip and opacity apply on each draw.
 Separation images and vector marks use device
 or calibrated alternates, one-input Type 0 sampled functions with linear
 interpolation, Type 2 interpolation, Type 3 stitching and a bounded affine subset

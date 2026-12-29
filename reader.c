@@ -1709,7 +1709,7 @@ typedef struct {
   unsigned char *replaced;
   Node *mask_forms[12];
   SoftMask *masks;
-  size_t pixels;
+  size_t pixels, mesh_work;
   unsigned char *layers;
   Node *intent;
   const PdfView *view;
@@ -1717,6 +1717,7 @@ typedef struct {
   Transfer *transfer;
   Node *shading, *shading_resources;
   cairo_pattern_t *gradient;
+  cairo_matrix_t mesh_matrix;
 } Canvas;
 
 typedef struct {
@@ -2349,17 +2350,21 @@ static int sampled_function(Document *d, Node *fn, PdfFunction *t) {
   return 1;
 }
 
-static double table_value(const PdfFunction *t, int index, int component) {
-  size_t bit = (size_t)(index * t->channels + component) * t->bits;
+static uint32_t packed_bits(const unsigned char *data, size_t bit, int bits) {
   uint32_t value = 0;
-  for (int remaining = t->bits; remaining;) {
+  for (int remaining = bits; remaining;) {
     int available = 8 - bit % 8, take = remaining < available ? remaining : available;
-    value = (value << take) |
-            ((t->samples[bit / 8] >> (available - take)) & ((1u << take) - 1));
+    value =
+        (value << take) | ((data[bit / 8] >> (available - take)) & ((1u << take) - 1));
     bit += take;
     remaining -= take;
   }
-  return value / t->maximum;
+  return value;
+}
+
+static double table_value(const PdfFunction *t, int index, int component) {
+  size_t bit = (size_t)(index * t->channels + component) * t->bits;
+  return packed_bits(t->samples, bit, t->bits) / t->maximum;
 }
 
 /* A function tree can contain shared indirect objects. Bound both depth
@@ -2997,15 +3002,20 @@ typedef struct {
   ComponentStop **tail;
 } Gradient;
 
-static void gradient_color(Gradient *g, double pos, double *values, int channels) {
+static Color shading_color(const Palette *space, double *values, int channels) {
   Color stop = {0};
-  if (g->space.tint) {
-    tint_color(&stop, g->space.tint, values[0]);
-  } else if (g->space.cal) {
-    calibrated_color(&stop, g->space.cal, values);
+  if (space->tint) {
+    tint_color(&stop, space->tint, values[0]);
+  } else if (space->cal) {
+    calibrated_color(&stop, space->cal, values);
   } else {
     color(&stop, values, channels);
   }
+  return stop;
+}
+
+static void gradient_color(Gradient *g, double pos, double *values, int channels) {
+  Color stop = shading_color(&g->space, values, channels);
   cairo_pattern_add_color_stop_rgb(g->pattern, pos, stop.rgb[0], stop.rgb[1],
                                    stop.rgb[2]);
 }
@@ -3229,10 +3239,9 @@ static int gradient_functions(Gradient *g, Node *spec, int n, const double *doma
   }
 }
 
-static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
+static cairo_pattern_t *build_gradient(Painter *p, Node *v, int kind) {
   Document *d = p->canvas->d;
   double xy[6], domain[2] = {0, 1};
-  int kind = whole(get(d, v, "ShadingType"), 0);
   Node *interval = get(d, v, "Domain");
   if ((kind != 2 && kind != 3) ||
       !exact_numbers(d, get(d, v, "Coords"), xy, kind == 2 ? 4 : 6) ||
@@ -3269,6 +3278,292 @@ static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
   return gradient;
 }
 
+static uint32_t opaque_pixel(const Color *c) {
+  uint32_t pixel = 255;
+  for (int j = 0; j < 3; j++) {
+    pixel = (pixel << 8) | (unsigned)round(255 * c->rgb[j]);
+  }
+  return pixel;
+}
+
+typedef struct {
+  double x, y, value[4];
+} MeshVertex;
+
+typedef struct {
+  Canvas *canvas;
+  int width, height, stride, channels, inputs, functions;
+  uint32_t *pixels;
+  Palette space;
+  PdfFunction *fn[4];
+} TriangleMesh;
+
+/* Interpolate in the declared space. For a function-based mesh the vertex
+ * holds a scalar, and the function acts on the interpolated sample. */
+static uint32_t mesh_color(const TriangleMesh *m, double *v) {
+  if (m->functions) {
+    double t = v[0];
+    for (int i = 0; i < m->functions; i++) {
+      evaluate_function(m->fn[i], t, v + i);
+    }
+  }
+  Color c = shading_color(&m->space, v, m->channels);
+  return opaque_pixel(&c);
+}
+
+/* Clip a scanline to the half-plane weight(x) >= 0. Only the covered
+ * interval needs interpolation. Include ties on both sides of a shared edge. */
+static int mesh_span(double weight, double slope, double *lo, double *hi) {
+  weight += 1e-12;
+  if (slope > 0) {
+    *lo = fmax(*lo, -weight / slope);
+  } else if (slope < 0) {
+    *hi = fmin(*hi, -weight / slope);
+  } else if (weight < 0) {
+    return 0;
+  }
+  return *lo <= *hi;
+}
+
+/* Render a whole mesh into one transparent source. Shared edges are written
+ * once in the final composite, even under opacity or a soft mask. */
+static int mesh_triangle(TriangleMesh *m, const MeshVertex *a, const MeshVertex *b,
+                         const MeshVertex *c) {
+  double bx = b->x - a->x, by = b->y - a->y, cx = c->x - a->x, cy = c->y - a->y;
+  double det = bx * cy - by * cx;
+  if (!isfinite(det)) {
+    return 0;
+  }
+  if (!det) {
+    return 1;
+  }
+  double left = fmin(a->x, fmin(b->x, c->x)), right = fmax(a->x, fmax(b->x, c->x));
+  double top = fmin(a->y, fmin(b->y, c->y)), bottom = fmax(a->y, fmax(b->y, c->y));
+  if (right <= 0 || bottom <= 0 || left >= m->width || top >= m->height) {
+    return 1;
+  }
+  int x0 = fmax(0, left), y0 = fmax(0, top), x1 = ceil(fmin(m->width, right)),
+      y1 = ceil(fmin(m->height, bottom));
+  m->canvas->mesh_work += (size_t)(x1 - x0) * (y1 - y0);
+  if (m->canvas->mesh_work > 134217728) {
+    return 0;
+  }
+  double du = cy / det, dv = -by / det;
+  if (!isfinite(du) || !isfinite(dv)) {
+    return 0;
+  }
+  int rgb = m->channels == 3 && !m->functions && !m->space.cal;
+  double db[4], dc[4], step[4];
+  for (int i = 0; i < m->inputs; i++) {
+    db[i] = b->value[i] - a->value[i];
+    dc[i] = c->value[i] - a->value[i];
+    step[i] = du * db[i] + dv * dc[i];
+    if (!isfinite(step[i])) {
+      return 0;
+    }
+    if (a->value[i] < 0 || a->value[i] > 1 || b->value[i] < 0 || b->value[i] > 1 ||
+        c->value[i] < 0 || c->value[i] > 1) {
+      rgb = 0;
+    }
+  }
+  for (int y = y0; y < y1; y++) {
+    uint32_t *row = m->pixels + y * m->stride;
+    double dx = x0 + .5 - a->x, dy = y + .5 - a->y;
+    double u = (dx * cy - dy * cx) / det, v = (dy * bx - dx * by) / det;
+    double lo = 0, hi = x1 - x0 - 1;
+    if (!isfinite(u) || !isfinite(v) || !mesh_span(u, du, &lo, &hi) ||
+        !mesh_span(v, dv, &lo, &hi) || !mesh_span(1 - u - v, -du - dv, &lo, &hi)) {
+      continue;
+    }
+    int first = ceil(lo), last = floor(hi);
+    if (first > last) {
+      continue;
+    }
+    double start[4];
+    for (int i = 0; i < m->inputs; i++) {
+      start[i] = a->value[i] + (u + first * du) * db[i] + (v + first * dv) * dc[i];
+    }
+    row += x0 + first;
+    if (rgb) {
+      /* Guard against cancellation in nearly singular transforms. */
+      for (int i = 0; i < 3; i++) {
+        double end = start[i] + (last - first) * step[i];
+        if (!(start[i] >= -.001 && start[i] <= 1.001 && end >= -.001 && end <= 1.001)) {
+          return 0;
+        }
+      }
+      /* Each channel is affine across the span. The three vertex colors
+       * bound the result, so in-gamut RGB needs no per-pixel conversion. */
+      for (int x = 0; x <= last - first; x++) {
+        unsigned r = 255 * (start[0] + x * step[0]) + .5;
+        unsigned g = 255 * (start[1] + x * step[1]) + .5;
+        unsigned blue = 255 * (start[2] + x * step[2]) + .5;
+        row[x] = 0xff000000u | (r << 16) | (g << 8) | blue;
+      }
+    } else {
+      for (int x = 0; x <= last - first; x++) {
+        double values[4];
+        for (int i = 0; i < m->inputs; i++) {
+          values[i] = start[i] + x * step[i];
+        }
+        row[x] = mesh_color(m, values);
+      }
+    }
+  }
+  return 1;
+}
+
+static int mesh_width(int bits) {
+  return bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 12 || bits == 16;
+}
+
+static cairo_pattern_t *mesh_pattern(Painter *p, Node *s, int kind,
+                                     const cairo_matrix_t *matrix) {
+  Canvas *canvas = p->canvas;
+  Document *d = canvas->d;
+  TriangleMesh m = {.canvas = canvas};
+  int coord = whole(get(d, s, "BitsPerCoordinate"), 0),
+      comp = whole(get(d, s, "BitsPerComponent"), 0);
+  int flags = kind == 4 ? whole(get(d, s, "BitsPerFlag"), 0) : 0;
+  int cols = kind == 5 ? whole(get(d, s, "VerticesPerRow"), 0) : 0;
+  if (s->kind != Stream || raw_field(d, s, "F") ||
+      (!mesh_width(coord) && coord != 24 && coord != 32) || !mesh_width(comp) ||
+      (kind == 4 && flags != 2 && flags != 4 && flags != 8) ||
+      (kind == 5 && (cols < 2 || cols > 65536))) {
+    return NULL;
+  }
+  m.channels = color_space(p, get(d, s, "ColorSpace"), &m.space, 0);
+  if (!m.channels || m.space.bytes || m.space.nonmarking) {
+    return NULL;
+  }
+  int ok = 1;
+  Node *spec = optional_field(d, s, "Function", &ok);
+  if (!ok) {
+    return NULL;
+  }
+  if (spec) {
+    int array = spec->kind == Array;
+    if (array && spec->count != m.channels) {
+      return NULL;
+    }
+    m.functions = array ? m.channels : 1;
+    for (int i = 0; i < m.functions; i++) {
+      m.fn[i] = read_function(d, array ? at(d, spec, i) : spec, array ? 1 : m.channels);
+      if (!m.fn[i]) {
+        return NULL;
+      }
+    }
+  }
+  m.inputs = spec ? 1 : m.channels;
+  double decode[12], scale[6];
+  if (!exact_numbers(d, get(d, s, "Decode"), decode, 4 + 2 * m.inputs)) {
+    return NULL;
+  }
+  for (int i = 0; i < m.inputs + 2; i++) {
+    scale[i] =
+        (decode[2 * i + 1] - decode[2 * i]) / (ldexp(1., i < 2 ? coord : comp) - 1);
+  }
+  int bytes = (flags + 2 * coord + m.inputs * comp + 7) / 8;
+  Cursor data = payload(d, s);
+  if (!data.p || (data.end - data.p) % bytes) {
+    return NULL;
+  }
+  size_t count = (data.end - data.p) / bytes;
+  if (count < 3 || count > 1048576 || (cols && (count < 2u * cols || count % cols))) {
+    return NULL;
+  }
+  cairo_surface_t *target = cairo_get_target(canvas->cr);
+  m.width = cairo_image_surface_get_width(target);
+  m.height = cairo_image_surface_get_height(target);
+  size_t pixels = (size_t)m.width * m.height;
+  if (!pixels || canvas->pixels + pixels > 67108864 || (d->work += count) > 5000000) {
+    return NULL;
+  }
+  canvas->pixels += pixels;
+  MeshVertex *rows = cols ? reserve(d, 2 * cols * sizeof *rows) : NULL;
+  if (cols && !rows) {
+    return NULL;
+  }
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, m.width, m.height);
+  cairo_pattern_t *pattern = NULL;
+  if (cairo_surface_status(surface)) {
+    goto done;
+  }
+  cairo_surface_flush(surface);
+  m.pixels = (uint32_t *)cairo_image_surface_get_data(surface);
+  m.stride = cairo_image_surface_get_stride(surface) / 4;
+  MeshVertex tri[3];
+  int used = 0;
+  for (size_t j = 0; j < count; j++, data.p += bytes) {
+    int flag = packed_bits(data.p, 0, flags), bit = flags;
+    MeshVertex point = {0};
+    for (int i = 0; i < 2 + m.inputs; i++) {
+      int width = i < 2 ? coord : comp;
+      double value = decode[2 * i] + scale[i] * packed_bits(data.p, bit, width);
+      bit += width;
+      if (!isfinite(value)) {
+        goto done;
+      }
+      if (i == 0) {
+        point.x = value;
+      } else if (i == 1) {
+        point.y = value;
+      } else {
+        point.value[i - 2] = value;
+      }
+    }
+    cairo_matrix_transform_point(matrix, &point.x, &point.y);
+    if (!isfinite(point.x) || !isfinite(point.y)) {
+      goto done;
+    }
+    if (cols) {
+      MeshVertex *curr = rows + ((j / cols) % 2) * cols,
+                 *prev = rows + ((j / cols + 1) % 2) * cols;
+      int x = j % cols;
+      curr[x] = point;
+      if (j >= (size_t)cols && x &&
+          (!mesh_triangle(&m, prev + x - 1, prev + x, curr + x - 1) ||
+           !mesh_triangle(&m, curr + x - 1, prev + x, curr + x))) {
+        goto done;
+      }
+    } else {
+      /* Flag zero starts three fresh vertices. The next two flags are ignored. */
+      if (used == 0 && flag) {
+        goto done;
+      }
+      if (used == 3) {
+        if (flag > 2) {
+          goto done;
+        }
+        if (!flag) {
+          used = 0;
+        } else {
+          if (flag == 1) {
+            tri[0] = tri[1];
+          }
+          tri[1] = tri[2];
+          used = 2;
+        }
+      }
+      tri[used++] = point;
+      if (used == 3 && !mesh_triangle(&m, tri, tri + 1, tri + 2)) {
+        goto done;
+      }
+    }
+  }
+  if (!cols && used != 3) {
+    goto done;
+  }
+  cairo_surface_mark_dirty(surface);
+  pattern = cairo_pattern_create_for_surface(surface);
+  cairo_pattern_set_matrix(pattern, matrix);
+  cairo_pattern_set_filter(pattern, CAIRO_FILTER_NEAREST);
+done:
+  cairo_surface_destroy(surface);
+  return pattern;
+}
+
 static void shading(Painter *p, Node *v) {
   Canvas *canvas = p->canvas;
   cairo_t *cr = canvas->cr;
@@ -3278,11 +3573,20 @@ static void shading(Painter *p, Node *v) {
   if (bounds && !exact_numbers(d, bounds, box, 4)) {
     return;
   }
+  int mesh = v && v->kind == Stream;
+  cairo_matrix_t matrix;
+  if (mesh) {
+    cairo_get_matrix(cr, &matrix);
+  }
   /* Reuse only the immutable pattern. The current transform, clip and
    * opacity apply at paint time. Forms may rebind a named color space. */
   if (!canvas->gradient || canvas->shading != v ||
-      canvas->shading_resources != p->resources) {
-    cairo_pattern_t *gradient = build_gradient(p, v);
+      canvas->shading_resources != p->resources ||
+      (mesh && memcmp(&canvas->mesh_matrix, &matrix, sizeof matrix))) {
+    int kind = whole(get(d, v, "ShadingType"), 0);
+    cairo_pattern_t *gradient = mesh && (kind == 4 || kind == 5)
+                                    ? mesh_pattern(p, v, kind, &matrix)
+                                    : build_gradient(p, v, kind);
     if (!gradient) {
       return;
     }
@@ -3290,6 +3594,9 @@ static void shading(Painter *p, Node *v) {
       cairo_pattern_destroy(canvas->gradient);
     }
     canvas->gradient = gradient;
+    if (mesh) {
+      canvas->mesh_matrix = matrix;
+    }
     canvas->shading = v;
     canvas->shading_resources = p->resources;
   }
@@ -3487,14 +3794,6 @@ static cairo_surface_t *image_opacity(Painter *p, Node *s, int binary, int w, in
   }
   cairo_surface_mark_dirty(surface);
   return surface;
-}
-
-static uint32_t opaque_pixel(const Color *c) {
-  uint32_t pixel = 255;
-  for (int j = 0; j < 3; j++) {
-    pixel = (pixel << 8) | (unsigned)round(255 * c->rgb[j]);
-  }
-  return pixel;
 }
 
 /* A calibrated matrix can mix channels. Use independent byte tables only
