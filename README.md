@@ -49,7 +49,9 @@ Large images reuse each decoded tint within the image unless matte removal
 depends on per-pixel opacity. `/None` leaves the background untouched. Gradient tables support up to
 4,096 entries. Stitching functions select the right interval at an internal
 boundary, apply its Encode pair and clip the result to the optional Range.
-Function trees allow 12 nested levels and 1,024 expanded nodes. DeviceN,
+Stitched gradients keep separate stops on each side of a discontinuity.
+Function trees allow 12 nested levels and 1,024 expanded nodes. Gradient
+construction is limited to 65,536 stops per pattern. DeviceN,
 cubic interpolation, general calculator programs and plate overprinting
 are unsupported.
 The shared stream decoder uses zlib for Flate and indexes previously decoded

@@ -92,6 +92,7 @@ struct PdfFunction {
   int parts;
   double *bounds, *mapping;
   PdfFunction **children;
+  const PdfFunction *parent;
 };
 
 typedef struct {
@@ -471,6 +472,7 @@ static PdfFunction *function_node(Document *d, Node *fn, int n, int depth,
       if (!t->children[i]) {
         return NULL;
       }
+      t->children[i]->parent = t;
     }
     return t;
   }
@@ -792,6 +794,116 @@ static int gradient_positions(const PdfFunction *fn, const double *domain,
   return count;
 }
 
+typedef struct {
+  Document *d;
+  cairo_pattern_t *pattern;
+  Palette space;
+  int remaining;
+} Gradient;
+
+static void gradient_stop(Gradient *g, const PdfFunction *fn, double pos,
+                          double input) {
+  double values[4];
+  evaluate_function(fn, input, values);
+  for (const PdfFunction *p = fn->parent; p; p = p->parent) {
+    clip_output(p, values);
+  }
+  Color stop = {0};
+  if (g->space.tint) {
+    tint_color(&stop, g->space.tint, values[0]);
+  } else if (g->space.cal) {
+    calibrated_color(&stop, g->space.cal, values, fn->channels);
+  } else {
+    color(&stop, values, fn->channels);
+  }
+  cairo_pattern_add_color_stop_rgb(g->pattern, pos, stop.rgb[0], stop.rgb[1],
+                                   stop.rgb[2]);
+}
+
+/* Emit adjacent intervals separately. Two stops at the same position
+ * preserve a discontinuity instead of blending across the join. */
+static int gradient_interval(Gradient *g, const PdfFunction *fn, double start,
+                             double end, double a, double b) {
+  if (g->remaining < 2 || fn->size > 4096) {
+    return 0;
+  }
+  if (a == b || start == end) {
+    gradient_stop(g, fn, start, a);
+    gradient_stop(g, fn, end, b);
+    g->remaining -= 2;
+    return 1;
+  }
+  if (fn->parts) {
+    double low = fmin(fn->domain[1], fmax(fn->domain[0], a));
+    double high = fmin(fn->domain[1], fmax(fn->domain[0], b));
+    if (low == high) {
+      return gradient_interval(g, fn, start, end, low, low);
+    }
+    if (low != a || high != b) {
+      double x = start + (low - a) / (b - a) * (end - start),
+             y = start + (high - a) / (b - a) * (end - start);
+      if (low != a) {
+        gradient_stop(g, fn, start, low);
+        g->remaining--;
+      }
+      if (!gradient_interval(g, fn, x, y, low, high)) {
+        return 0;
+      }
+      if (high != b) {
+        if (!g->remaining) {
+          return 0;
+        }
+        gradient_stop(g, fn, end, high);
+        g->remaining--;
+      }
+      return 1;
+    }
+    int first = function_part(fn, a), last = function_part(fn, b),
+        step = b > a ? 1 : -1;
+    double from = a, x = start;
+    for (int i = first;; i += step) {
+      double to = i == last ? b : fn->bounds[step > 0 ? i + 1 : i];
+      double y = i == last ? end : start + (to - a) / (b - a) * (end - start);
+      /* Cairo's raster gradient coordinates have 16 fractional bits.
+       * In a descending interval the preceding stop owns the join, so
+       * begin the next color at the first representable point past it. */
+      if (step < 0 && i != last) {
+        y = fmin(end, (floor(y * 65536. + 1e-9) + 1) / 65536.);
+      }
+      if (!gradient_interval(g, fn->children[i], x, y, mapped_input(fn, i, from),
+                             mapped_input(fn, i, to))) {
+        return 0;
+      }
+      if (i == last) {
+        break;
+      }
+      from = to;
+      x = y;
+    }
+    return 1;
+  }
+  double regular[65], domain[2] = {a, b};
+  double *positions =
+      fn->samples ? reserve(g->d, (67 + fn->size) * sizeof(double)) : regular;
+  if (!positions) {
+    return 0;
+  }
+  int count = gradient_positions(fn, domain, positions);
+  if (count > g->remaining) {
+    return 0;
+  }
+  g->remaining -= count;
+  for (int i = 0; i < count; i++) {
+    double x = positions[i];
+    if (i && x == positions[i - 1]) {
+      continue;
+    }
+    gradient_stop(g, fn, x == 1 ? end : start + x * (end - start),
+                  x == 1 ? b : a + x * (b - a));
+  }
+  return 1;
+}
+
 static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
   Document *d = p->canvas->d;
   double xy[6], domain[2] = {0, 1};
@@ -809,16 +921,9 @@ static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
     return NULL;
   }
   PdfFunction *fn = read_function(d, get(d, v, "Function"), n);
-  if (!fn || fn->size > 4096) {
+  if (!fn) {
     return NULL;
   }
-  double regular[65];
-  double *positions =
-      fn->samples ? reserve(d, (67 + fn->size) * sizeof(double)) : regular;
-  if (!positions) {
-    return NULL;
-  }
-  int count = gradient_positions(fn, domain, positions);
   cairo_pattern_t *gradient =
       kind == 2 ? cairo_pattern_create_linear(xy[0], xy[1], xy[2], xy[3])
                 : cairo_pattern_create_radial(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
@@ -832,22 +937,10 @@ static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
   if (!start && end) {
     cairo_pattern_add_color_stop_rgba(gradient, 0, 0, 0, 0, 0);
   }
-  for (int i = 0; i < count; i++) {
-    double x = positions[i], values[4];
-    if (i && x == positions[i - 1]) {
-      continue;
-    }
-    evaluate_function(fn, domain[0] + x * (domain[1] - domain[0]), values);
-    Color stop = {0};
-    if (space.tint) {
-      tint_color(&stop, space.tint, values[0]);
-    } else if (space.cal) {
-      calibrated_color(&stop, space.cal, values, n);
-    } else {
-      color(&stop, values, n);
-    }
-    cairo_pattern_add_color_stop_rgb(gradient, x, stop.rgb[0], stop.rgb[1],
-                                     stop.rgb[2]);
+  Gradient g = {d, gradient, space, 65536};
+  if (!gradient_interval(&g, fn, 0, 1, domain[0], domain[1])) {
+    cairo_pattern_destroy(gradient);
+    return NULL;
   }
   if (start && !end) {
     cairo_pattern_add_color_stop_rgba(gradient, 1, 0, 0, 0, 0);
