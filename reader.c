@@ -826,6 +826,24 @@ static void end_mask(cairo_t *cr, SoftMask *mask) {
 static void paint_mark(Painter *p, int stroke) {
   State *s = &p->s;
   cairo_t *cr = p->canvas->cr;
+  /* A small path should not allocate and composite a page-sized group.
+   * Clip to whole device pixels so the path is still antialiased once. */
+  if (s->mask && !stroke) {
+    cairo_save(cr);
+    cairo_matrix_t ctm;
+    cairo_get_matrix(cr, &ctm);
+    cairo_identity_matrix(cr);
+    double x0, y0, x1, y1;
+    cairo_fill_extents(cr, &x0, &y0, &x1, &y1);
+    cairo_path_t *path = cairo_copy_path(cr);
+    cairo_new_path(cr);
+    cairo_rectangle(cr, floor(x0), floor(y0), ceil(x1) - floor(x0),
+                    ceil(y1) - floor(y0));
+    cairo_clip(cr);
+    cairo_append_path(cr, path);
+    cairo_path_destroy(path);
+    cairo_set_matrix(cr, &ctm);
+  }
   begin_mask(cr, s->mask);
   source_color(cr, stroke ? s->stroke : s->fill, s->transfer);
   if (stroke) {
@@ -834,6 +852,9 @@ static void paint_mark(Painter *p, int stroke) {
     cairo_fill_preserve(cr);
   }
   end_mask(cr, s->mask);
+  if (s->mask && !stroke) {
+    cairo_restore(cr);
+  }
 }
 
 static void paint_path(Painter *p, int fill, int stroke, int even) {
@@ -1932,6 +1953,15 @@ static void set_soft_mask(Painter *p, Node *spec) {
       cairo_image_surface_get_height(layer) != h) {
     d->error = 1;
   }
+  /* Coverage is already quantized. Each input has one transfer result. */
+  unsigned char table[256];
+  for (int i = 0; i < 256; i++) {
+    double mapped = i / 255.;
+    if (fn) {
+      evaluate_function(fn, mapped, &mapped);
+    }
+    table[i] = (unsigned char)round(255 * unit(mapped));
+  }
   cairo_surface_flush(layer);
   for (int y = 0; y < h && !d->error; y++) {
     const uint32_t *row = (const uint32_t *)(cairo_image_surface_get_data(layer) +
@@ -1945,12 +1975,7 @@ static void set_soft_mask(Painter *p, Node *spec) {
               ? (30 * ((v >> 16) & 255) + 59 * ((v >> 8) & 255) + 11 * (v & 255) + 50) /
                     100
               : v >> 24;
-      if (fn) {
-        double mapped;
-        evaluate_function(fn, a / 255., &mapped);
-        a = (unsigned)round(255 * unit(mapped));
-      }
-      out[x] = a;
+      out[x] = table[a];
     }
   }
   cairo_surface_destroy(layer);
