@@ -265,7 +265,7 @@ export interface PdfFile {
   volatile: boolean;
 }
 
-export interface PdfLink {
+export interface PdfNavigation {
   /** Index into the page's annotations, which provide bounds and flags. */
   annotation: number;
   action: "Dest" | "GoTo" | "GoToR" | "Named" | "URI";
@@ -286,6 +286,14 @@ export interface PdfLink {
   uri: string;
   base: string;
   isMap: boolean;
+}
+
+export interface PdfWidgetAction extends PdfNavigation {
+  /** A for activation or the PDF additional action event name. */
+  trigger: string;
+}
+
+export interface PdfLink extends PdfNavigation {
   highlight: "I" | "N" | "O" | "P";
 }
 
@@ -306,6 +314,8 @@ export interface PdfWidgetAppearance {
   scaleType: string;
   iconAlignment: number[];
   fitBounds: boolean;
+  /** Split caption advance and font height in user units when explicitly measurable. */
+  captionSize: number[] | null;
   /** Counterclockwise degrees relative to the page, normalized to 0..359. */
   rotation: number;
   borderColor: string;
@@ -346,6 +356,8 @@ export interface PdfWidget {
 export interface PdfPage {
   widgets: PdfWidget[];
   widgetsComplete: boolean;
+  widgetActions: PdfWidgetAction[];
+  widgetActionsComplete: boolean;
   /** Points per default user-space unit. Width and height are rotated sizes in points. */
   userUnit: number;
   rotation: 0 | 90 | 180 | 270;

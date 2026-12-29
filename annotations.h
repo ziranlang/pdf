@@ -396,6 +396,7 @@ static void read_geometry(Document *d, Node *v, Node *type, PdfAnnotation *a,
 
 static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
                             PdfPage *page, int requested) {
+  page->widget_actions_complete = 1;
   page->widgets_complete = 1;
   page->links_complete = 1;
   page->annotations_complete = 1;
@@ -403,19 +404,22 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     return;
   }
   if (list->kind != Array || list->count > 1024) {
-    page->widgets_complete = page->links_complete = page->annotations_complete = 0;
+    page->widget_actions_complete = page->widgets_complete = page->links_complete =
+        page->annotations_complete = 0;
     return;
   }
   page->annotations = calloc(list->count, sizeof *page->annotations);
   if (!page->annotations) {
-    page->widgets_complete = page->links_complete = page->annotations_complete = 0;
+    page->widget_actions_complete = page->widgets_complete = page->links_complete =
+        page->annotations_complete = 0;
     return;
   }
   Node *notes[1024];
   for (Node *it = list->first; it; it = it->next) {
     Node *v = resolve(d, it);
     if (!v || v->kind != Dict) {
-      page->widgets_complete = page->links_complete = page->annotations_complete = 0;
+      page->widget_actions_complete = page->widgets_complete = page->links_complete =
+          page->annotations_complete = 0;
       continue;
     }
     Node *type = get(d, v, "Type"), *parent = raw_field(d, v, "P");
@@ -429,6 +433,7 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
   size_t remaining = 1048576, coordinates = 65536;
   FormReader form = {.d = d, .bytes = 1048576, .items = 16384};
   LinkReader links = {.d = d, .catalog = catalog, .page = page, .remaining = 1048576};
+  LinkReader actions = links;
   for (size_t index = 0; index < page->annotation_count; index++) {
     Node *v = notes[index];
     Node *subtype = get(d, v, "Subtype");
@@ -475,6 +480,7 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     if (widget) {
       read_border(d, v, 0, a, &coordinates, &page->annotations_complete);
       append_widget(&form, catalog, v, page, (int)index);
+      read_widget_actions(&actions, v, (int)index, requested);
     } else {
       read_geometry(d, v, subtype, a, &coordinates, &page->annotations_complete);
     }

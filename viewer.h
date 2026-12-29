@@ -172,19 +172,22 @@ static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
   return files;
 }
 
-static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
+static ZxValue link_values(ZxRuntime *r, const PdfLink *items, size_t count) {
   ZxValue links = zx_array(r, NULL, 0);
-  if (!page->link_count) {
+  if (!count) {
     return links;
   }
   ZxValue keys[] = {
-      zx_utf8(r, "annotation"), zx_utf8(r, "page"),      zx_utf8(r, "fit"),
-      zx_utf8(r, "args"),       zx_utf8(r, "uri"),       zx_utf8(r, "base"),
-      zx_utf8(r, "isMap"),      zx_utf8(r, "highlight"), zx_utf8(r, "action"),
-      zx_utf8(r, "parent"),     zx_utf8(r, "command"),   zx_utf8(r, "filename"),
-      zx_utf8(r, "keyType"),    zx_utf8(r, "keyHex"),    zx_utf8(r, "newWindow")};
-  for (size_t i = 0; i < page->link_count; i++) {
-    const PdfLink *link = page->links + i;
+      zx_utf8(r, "annotation"), zx_utf8(r, "page"),
+      zx_utf8(r, "fit"),        zx_utf8(r, "args"),
+      zx_utf8(r, "uri"),        zx_utf8(r, "base"),
+      zx_utf8(r, "isMap"),      zx_utf8(r, items->trigger ? "trigger" : "highlight"),
+      zx_utf8(r, "action"),     zx_utf8(r, "parent"),
+      zx_utf8(r, "command"),    zx_utf8(r, "filename"),
+      zx_utf8(r, "keyType"),    zx_utf8(r, "keyHex"),
+      zx_utf8(r, "newWindow")};
+  for (size_t i = 0; i < count; i++) {
+    const PdfLink *link = items + i;
     ZxValue args[4];
     for (int j = 0; j < link->count; j++) {
       args[j] = (link->retain & (1u << j)) ? zx_null() : zx_number(link->args[j]);
@@ -196,7 +199,7 @@ static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
                         zx_utf8(r, link->uri ? link->uri : ""),
                         zx_utf8(r, link->base ? link->base : ""),
                         zx_boolean(link->is_map),
-                        zx_utf8(r, link->highlight),
+                        zx_utf8(r, link->trigger ? link->trigger : link->highlight),
                         zx_utf8(r, link->action),
                         zx_number(link->parent),
                         zx_utf8(r, link->command ? link->command : ""),
@@ -249,7 +252,8 @@ static ZxValue widget_appearance_zx(ZxRuntime *r, const PdfWidgetAppearance *a) 
                     zx_utf8(r, "rolloverCaption"), zx_utf8(r, "downCaption"),
                     zx_utf8(r, "textPosition"),    zx_utf8(r, "icons"),
                     zx_utf8(r, "scaleWhen"),       zx_utf8(r, "scaleType"),
-                    zx_utf8(r, "iconAlignment"),   zx_utf8(r, "fitBounds")};
+                    zx_utf8(r, "iconAlignment"),   zx_utf8(r, "fitBounds"),
+                    zx_utf8(r, "captionSize")};
   ZxValue values[] = {
       zx_number(a->rotation),
       zx_utf8(r, a->border_color),
@@ -263,7 +267,12 @@ static ZxValue widget_appearance_zx(ZxRuntime *r, const PdfWidgetAppearance *a) 
       zx_utf8(r, a->scale_type),
       zx_array(r, (ZxValue[]){zx_number(a->alignment[0]), zx_number(a->alignment[1])},
                2),
-      zx_boolean(a->fit_bounds)};
+      zx_boolean(a->fit_bounds),
+      a->caption_measured ? zx_array(r,
+                                     (ZxValue[]){zx_number(a->caption_width),
+                                                 zx_number(a->caption_height)},
+                                     2)
+                          : zx_null()};
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
 
@@ -552,7 +561,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "trimBox"),
                     zx_utf8(r, "artBox"),
                     zx_utf8(r, "widgets"),
-                    zx_utf8(r, "widgetsComplete")};
+                    zx_utf8(r, "widgetsComplete"),
+                    zx_utf8(r, "widgetActions"),
+                    zx_utf8(r, "widgetActionsComplete")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -564,7 +575,7 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       zx_boolean(page.files_complete),
                       zx_utf8(r, page.label ? page.label : ""),
                       zx_boolean(page.label != NULL),
-                      link_values(r, &page),
+                      link_values(r, page.links, page.link_count),
                       zx_boolean(page.links_complete),
                       zx_number(page.user_unit),
                       zx_number(page.rotation),
@@ -574,7 +585,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       box_values(r, page.trim_box),
                       box_values(r, page.art_box),
                       widget_values_zx(r, &page),
-                      zx_boolean(page.widgets_complete)};
+                      zx_boolean(page.widgets_complete),
+                      link_values(r, page.widget_actions, page.widget_action_count),
+                      zx_boolean(page.widget_actions_complete)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);

@@ -53,7 +53,7 @@ typedef struct {
   int annotation, page, count, is_map, parent, new_window;
   unsigned retain;
   double args[4];
-  const char *fit, *highlight, *action, *command, *key_type;
+  const char *fit, *highlight, *action, *command, *key_type, *trigger;
   char *uri, *base, *filename, *key_hex;
 } PdfLink;
 
@@ -71,7 +71,8 @@ typedef struct {
 
 typedef struct {
   PdfWidgetIcon icons[3];
-  int icon_count, fit_bounds;
+  int icon_count, fit_bounds, caption_measured;
+  double caption_width, caption_height;
   const char *scale_when, *scale_type;
   double alignment[2];
   int rotation, text_position;
@@ -94,6 +95,9 @@ typedef struct {
   PdfWidget *widgets;
   size_t widget_count;
   int widgets_complete;
+  PdfLink *widget_actions;
+  size_t widget_action_count;
+  int widget_actions_complete;
   PdfLink *links;
   size_t link_count;
   int links_complete;

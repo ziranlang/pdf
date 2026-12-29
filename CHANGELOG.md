@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read widget navigation actions and measure split button captions with explicit font metrics.
+
 - Read annotation border styles, cloud effects, line endings, leader dimensions and caption placement.
 
 - Speed up dense PDF forms and read field names, values, flags, choices, widget colors, rotation, button captions and fitted icon bounds.

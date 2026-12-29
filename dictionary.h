@@ -428,7 +428,9 @@ static Node *raw_field(Document *d, Node *obj, const char *key) {
       d->error = 1;
       return NULL;
     }
-    if (!strcmp(v->key, key)) {
+    /* Most candidates differ at the first byte. Single-letter keys are
+     * common in widget, appearance and action dictionaries. */
+    if (v->key[0] == key[0] && (!key[0] || !strcmp(v->key + 1, key + 1))) {
       return v;
     }
   }

@@ -225,7 +225,10 @@ static int widget_icons(FormReader *r, Node *mk, PdfWidgetAppearance *a) {
     if (!ref || ref->kind == Null) {
       continue;
     }
-    Node *form = resolve(d, ref);
+    Node *form = ref->kind == Reference && r->last_icon &&
+                         r->last_icon->id == ref->id && r->last_icon->gen == ref->gen
+                     ? r->last_icon
+                     : resolve(d, ref);
     if (form && form->kind == Null) {
       continue;
     }
@@ -376,6 +379,77 @@ static int widget_appearance(FormReader *r, Node *widget, PdfWidget *w) {
   return ok && a->text_position >= 0 && a->text_position <= 6 && widget_icons(r, mk, a);
 }
 
+/* Only measure a single horizontal run with an explicit WinAnsi mapping.
+ * Neither substituted glyphs nor the appearance's artwork establish the
+ * spacing between caption and icon. Leave the split rectangle unspecified. */
+static void measure_caption(FormReader *r, Node **path, int depth,
+                            PdfWidgetAppearance *a) {
+  if (!a || !a->caption || !*a->caption || !a->icon_count || a->text_position < 2 ||
+      a->text_position > 5) {
+    return;
+  }
+  Document *d = r->d;
+  int ok = 1;
+  path[depth] = r->form;
+  Node *da = field_value(d, path, depth + 1, "DA", &ok);
+  if (!ok || !da || da->kind != String || da->len > 256) {
+    return;
+  }
+  const unsigned char *bytes = (const unsigned char *)da->str;
+  Cursor c = {bytes, bytes + da->len};
+  skip(&c);
+  if (c.p == c.end || *c.p != '/') {
+    return;
+  }
+  Node *name = parse(d, &c, 0, 1);
+  skip(&c);
+  if (!name || name->kind != Name || c.p == c.end ||
+      (*c.p != '.' && (*c.p < '0' || *c.p > '9'))) {
+    return;
+  }
+  Node *size = parse(d, &c, 0, 1);
+  if (!numeric(size) || !(size->number > 0) || !accept(&c, "Tf")) {
+    return;
+  }
+  skip(&c);
+  if (c.p != c.end && !(accept(&c, "0") && accept(&c, "g"))) {
+    return;
+  }
+  skip(&c);
+  if (c.p != c.end) {
+    return;
+  }
+  Node *font = get(d, get(d, get(d, r->form, "DR"), "Font"), name->str);
+  Node *kind = get(d, font, "Subtype");
+  if ((!named(kind, "Type1") && !named(kind, "TrueType")) ||
+      !named(get(d, font, "Encoding"), "WinAnsiEncoding")) {
+    return;
+  }
+  Node *desc = get(d, font, "FontDescriptor"), *widths = get(d, font, "Widths");
+  double ascent = num(get(d, desc, "Ascent"), 0),
+         descent = num(get(d, desc, "Descent"), 1);
+  int first = whole(get(d, font, "FirstChar"), -1),
+      last = whole(get(d, font, "LastChar"), -1);
+  if (first < 0 || last > 255 || last < first || !widths || widths->kind != Array ||
+      widths->count != last - first + 1 || !(ascent > 0 && descent <= 0)) {
+    return;
+  }
+  double advances[256];
+  if (!numbers(d, widths, advances, widths->count)) {
+    return;
+  }
+  double width = 0;
+  for (const unsigned char *p = (const unsigned char *)a->caption; *p; ++p) {
+    if (*p < 32 || *p > 126 || *p < first || *p > last || advances[*p - first] < 0) {
+      return;
+    }
+    width += advances[*p - first];
+  }
+  a->caption_width = width * size->number / 1000;
+  a->caption_height = (ascent - descent) * size->number / 1000;
+  a->caption_measured = isfinite(a->caption_width) && isfinite(a->caption_height);
+}
+
 static int read_widget(FormReader *r, Node *widget, PdfWidget *w) {
   Document *d = r->d;
   Node *path[33];
@@ -475,7 +549,13 @@ static int read_widget(FormReader *r, Node *widget, PdfWidget *w) {
       return 0;
     }
   }
-  return ok && widget_appearance(r, widget, w);
+  if (!ok || !widget_appearance(r, widget, w)) {
+    return 0;
+  }
+  if (button && (w->flags & 65536)) {
+    measure_caption(r, path, depth, w->appearance);
+  }
+  return 1;
 }
 
 static void append_widget(FormReader *r, Node *catalog, Node *v, PdfPage *page,

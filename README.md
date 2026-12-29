@@ -154,6 +154,23 @@ and split layouts, which have no icon area or require caption metrics, and for
 empty areas. The page renderer uses the authored normal appearance. These
 fields do not generate missing appearances or simulate input events.
 
+For split push buttons, `appearance.captionSize` gives the normal caption's
+advance and font ascent minus descent in user units. Measurement requires
+printable ASCII, a fixed positive font size in a simple `Tf` declaration
+(optionally followed by `0 g`), and a WinAnsi Type 1 or TrueType font with
+explicit widths and vertical metrics in the form resources. Other cases return
+null. The metrics alone do not determine the gap or the split icon rectangle.
+
+`widgetActions` lists navigation actions declared on widget annotations.
+`trigger` identifies activation (`A`) or an additional event (`E`, `X`, `D`,
+`U`, `Fo`, `Bl`, `PO`, `PC`, `PV`, `PI`). Each event starts at the requested
+page. Its `Next` chain uses parent indices in `widgetActions`. The reader
+resolves local and remote destinations, named navigation and URI targets
+without executing them. Malformed or unsupported widget actions clear
+`widgetActionsComplete` independently of `linksComplete` and `widgetsComplete`.
+The list has its own 1,024-action, 32-level and 1 MiB string limits. Field
+validation, formatting and calculation events are outside this list.
+
 `values` and `defaults` keep missing values distinct from empty strings.
 `appearanceState` records the widget's own state even when it differs from the
 stored field value. `exports` and `labels` pair choice options by position.
