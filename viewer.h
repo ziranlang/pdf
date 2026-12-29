@@ -268,7 +268,7 @@ static ZxValue outline_values(ZxRuntime *r, const PdfPage *page) {
   return list;
 }
 
-static ZxValue widget_strings(ZxRuntime *r, const PdfStrings *list) {
+static ZxValue string_values(ZxRuntime *r, const PdfStrings *list) {
   ZxValue values = zx_array(r, NULL, 0);
   for (size_t i = 0; i < list->count; i++) {
     zx_set(r, values, zx_number(i), zx_utf8(r, list->items[i]));
@@ -365,14 +365,14 @@ static ZxValue widget_values_zx(ZxRuntime *r, const PdfPage *page) {
                         zx_utf8(r, w->alternate ? w->alternate : ""),
                         zx_utf8(r, w->mapping ? w->mapping : ""),
                         zx_number(w->flags),
-                        widget_strings(r, &w->values),
-                        widget_strings(r, &w->defaults),
+                        string_values(r, &w->values),
+                        string_values(r, &w->defaults),
                         zx_utf8(r, w->appearance_state ? w->appearance_state : ""),
                         zx_utf8(r, w->default_appearance ? w->default_appearance : ""),
                         zx_number(w->max_length),
                         zx_number(w->alignment),
-                        widget_strings(r, &w->exports),
-                        widget_strings(r, &w->labels),
+                        string_values(r, &w->exports),
+                        string_values(r, &w->labels),
                         indices,
                         zx_number(w->top_index),
                         zx_utf8(r, w->highlight),
@@ -404,6 +404,35 @@ static ZxValue transition_values(ZxRuntime *r, const PdfTransition *t) {
                       t->direction < 0 ? zx_null() : zx_number(t->direction),
                       zx_number(t->scale),
                       zx_boolean(t->opaque)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
+static ZxValue metadata_values(ZxRuntime *r, const PdfMetadata *m) {
+  ZxValue keys[] = {
+      zx_utf8(r, "title"),         zx_utf8(r, "author"),       zx_utf8(r, "subject"),
+      zx_utf8(r, "keywords"),      zx_utf8(r, "creator"),      zx_utf8(r, "producer"),
+      zx_utf8(r, "pdfxVersion"),   zx_utf8(r, "language"),     zx_utf8(r, "created"),
+      zx_utf8(r, "modified"),      zx_utf8(r, "pageModified"), zx_utf8(r, "trapped"),
+      zx_utf8(r, "appleKeywords"), zx_utf8(r, "complete")};
+  const char *text[] = {m->title,
+                        m->author,
+                        m->subject,
+                        m->keywords,
+                        m->creator,
+                        m->producer,
+                        m->pdfx_version,
+                        m->language,
+                        *m->created ? m->created : NULL,
+                        *m->modified ? m->modified : NULL,
+                        *m->page_modified ? m->page_modified : NULL,
+                        m->trapped};
+  ZxValue values[sizeof keys / sizeof *keys];
+  size_t n = sizeof text / sizeof *text;
+  for (size_t i = 0; i < n; i++) {
+    values[i] = text[i] ? zx_utf8(r, text[i]) : zx_null();
+  }
+  values[n] = string_values(r, &m->apple_keywords);
+  values[n + 1] = zx_boolean(m->complete);
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
 
@@ -713,6 +742,7 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "outlinesComplete"),
                     zx_utf8(r, "articles"),
                     zx_utf8(r, "articlesComplete"),
+                    zx_utf8(r, "metadata"),
                     zx_utf8(r, "presentation"),
                     zx_utf8(r, "openActions"),
                     zx_utf8(r, "openActionsComplete")};
@@ -746,6 +776,7 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       zx_boolean(page.outlines_complete),
                       article_values(r, &page),
                       zx_boolean(page.articles_complete),
+                      metadata_values(r, &page.metadata),
                       presentation_values(r, &page.presentation),
                       link_values(r, page.open_actions, page.open_action_count),
                       zx_boolean(page.open_actions_complete)};

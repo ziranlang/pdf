@@ -242,6 +242,20 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Document properties
+
+`page.metadata` decodes the document information dictionary and catalog
+language. It keeps the PDF keyword string separate from the ordered Apple
+keyword list. `created` and `modified` describe the document. `pageModified`
+comes only from the requested page. ISO 8601 timestamps preserve the supplied
+UTC offset and omit the zone when unspecified. Missing month and day default
+to January and the first day. Missing time components default to zero.
+
+Invalid dates are null. A broken field sets `metadata.complete` to false and
+leaves other valid fields available. Text input is limited to 1 MiB in total
+and the Apple keyword list to 1,024 items. This interface reads the declared
+document properties without merging XMP or verifying PDF/X conformance.
+
 ### Opening a document
 
 `presentation` reports the requested page’s layout and side. `facingPage`

@@ -13,6 +13,13 @@ typedef struct {
   Node *child, *low, *high, *next;
 } DestinationRange;
 
+typedef struct NameLeaf {
+  struct NameLeaf *next;
+  Node *names;
+  int indexed;
+  Node *pairs[];
+} NameLeaf;
+
 typedef struct {
   Document *d;
   Node *catalog, *path[32];
@@ -27,8 +34,8 @@ typedef struct {
   Node *scan_parent, *scan_item;
   int scan_offset;
   size_t capacity, remaining, target_steps, total;
-  Node *name_leaf, **name_pairs;
-  int indexed_names;
+  NameLeaf *leaves;
+  int cached_pairs;
   Node **legacy_slots;
   unsigned legacy_mask;
   Node *range_kids;
@@ -162,22 +169,32 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
       return NULL;
     }
     if (names && names->kind == Array && !(names->count % 2)) {
-      /* Index only a repeatedly used, wide leaf. Extend its sorted prefix
-       * lazily so unrelated malformed entries never hide an earlier match. */
-      if (!r->name_leaf && names->count >= 64 && names->count <= 8192 && r->total) {
-        r->name_pairs = reserve(d, (names->count / 2) * sizeof *r->name_pairs);
-        if (!r->name_pairs) {
-          return NULL;
+      /* Share the original 4096-pair budget across wide leaves. Extend
+       * sorted prefixes lazily so later bad keys cannot hide earlier hits. */
+      NameLeaf *cache = NULL;
+      if (names->count >= 64 && names->count <= 8192 && r->total) {
+        cache = r->leaves;
+        while (cache && cache->names != names) {
+          cache = cache->next;
         }
-        r->name_leaf = names;
+        int pairs = names->count / 2;
+        if (!cache && r->cached_pairs + pairs <= 4096) {
+          cache = reserve(d, sizeof *cache + pairs * sizeof *cache->pairs);
+          if (!cache) {
+            return NULL;
+          }
+          cache->names = names;
+          cache->next = r->leaves;
+          r->leaves = cache;
+          r->cached_pairs += pairs;
+        }
       }
-      int cache = r->name_leaf == names;
       Node *it = names->first;
-      if (cache && r->indexed_names) {
-        int low = 0, high = r->indexed_names;
+      if (cache && cache->indexed) {
+        int low = 0, high = cache->indexed;
         while (low < high) {
           int mid = low + (high - low) / 2;
-          Node *pair = r->name_pairs[mid], *k = resolve(d, pair);
+          Node *pair = cache->pairs[mid], *k = resolve(d, pair);
           if ((d->work += 1 + (k->len < key->len ? k->len : key->len)) > 5000000) {
             d->error = 1;
             return NULL;
@@ -192,10 +209,10 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
             high = mid;
           }
         }
-        if (low < r->indexed_names) {
+        if (low < cache->indexed) {
           return NULL;
         }
-        it = r->name_pairs[low - 1]->next->next;
+        it = cache->pairs[low - 1]->next->next;
       }
       for (; it; it = it->next->next) {
         Node *k = resolve(d, it);
@@ -208,11 +225,11 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
         }
         if (cache) {
           if (k->len > 4096 ||
-              (r->indexed_names &&
-               compare_key(resolve(d, r->name_pairs[r->indexed_names - 1]), k) >= 0)) {
-            cache = 0;
+              (cache->indexed &&
+               compare_key(resolve(d, cache->pairs[cache->indexed - 1]), k) >= 0)) {
+            cache = NULL;
           } else {
-            r->name_pairs[r->indexed_names++] = it;
+            cache->pairs[cache->indexed++] = it;
           }
         }
         int cmp = compare_key(k, key);

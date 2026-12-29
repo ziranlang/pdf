@@ -131,11 +131,21 @@ typedef struct {
   const char *layout, *mode, *window_mode, *side;
   int right_to_left, facing_page, hide_toolbar, hide_menubar, hide_window_ui;
   int fit_window, center_window, display_doc_title, complete;
-  char *window_title;
+  const char *window_title; /* Borrows metadata.title. */
   double view_area[4], view_clip[4], print_area[4], print_clip[4];
 } PdfPresentation;
 
 typedef struct {
+  char *title, *author, *subject, *keywords, *creator, *producer, *pdfx_version,
+      *language;
+  char created[26], modified[26], page_modified[26];
+  const char *trapped;
+  PdfStrings apple_keywords;
+  int complete;
+} PdfMetadata;
+
+typedef struct {
+  PdfMetadata metadata;
   PdfPresentation presentation;
   PdfLink *open_actions;
   size_t open_action_count;

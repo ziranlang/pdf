@@ -464,7 +464,27 @@ export interface PdfPresentation {
   complete: boolean;
 }
 
+/** Decoded document information and the requested page's modification date.
+ * Dates use ISO 8601 and omit the offset when no time zone was supplied. */
+export interface PdfMetadata {
+  title: string | null;
+  author: string | null;
+  subject: string | null;
+  keywords: string | null;
+  creator: string | null;
+  producer: string | null;
+  pdfxVersion: string | null;
+  language: string | null;
+  created: string | null;
+  modified: string | null;
+  pageModified: string | null;
+  trapped: "True" | "False" | "Unknown";
+  appleKeywords: string[];
+  complete: boolean;
+}
+
 export interface PdfPage {
+  metadata: PdfMetadata;
   presentation: PdfPresentation;
   openActions: PdfNavigation[];
   openActionsComplete: boolean;

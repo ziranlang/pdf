@@ -13,7 +13,19 @@ static void clear_article(PdfArticle *article) {
 }
 
 void pdf_page_clear(PdfPage *page) {
-  free(page->presentation.window_title);
+  PdfMetadata *m = &page->metadata;
+  free(m->title);
+  free(m->author);
+  free(m->subject);
+  free(m->keywords);
+  free(m->creator);
+  free(m->producer);
+  free(m->pdfx_version);
+  free(m->language);
+  for (size_t i = 0; i < m->apple_keywords.count; i++) {
+    free(m->apple_keywords.items[i]);
+  }
+  free(m->apple_keywords.items);
   for (size_t i = 0; i < page->open_action_count; i++) {
     clear_link(page->open_actions + i);
   }
@@ -162,15 +174,165 @@ static int page_box(Document *d, Node *value, const double *defaults, double *ou
   return 1;
 }
 
-/* A null preference is absent. A dangling reference is an incomplete hint. */
-static Node *presentation_field(Document *d, Node *owner, const char *key,
-                                PdfPresentation *p) {
+/* Explicit null is absent. A dangling reference is an incomplete field. */
+static Node *optional_field(Document *d, Node *owner, const char *key, int *complete) {
   Node *raw = raw_field(d, owner, key);
   Node *value = resolve(d, raw);
   if (raw && !value) {
-    p->complete = 0;
+    *complete = 0;
   }
   return value && value->kind != Null ? value : NULL;
+}
+
+static Node *presentation_field(Document *d, Node *owner, const char *key,
+                                PdfPresentation *p) {
+  return optional_field(d, owner, key, &p->complete);
+}
+
+/* PDF dates can omit trailing components. Supply the specified January 1
+ * and midnight defaults, preserving the distinction between local and UTC. */
+static int metadata_date(Node *value, char out[26]) {
+  if (!value) {
+    return 1;
+  }
+  if (value->kind != String || value->len < 4 || value->len > 23) {
+    return 0;
+  }
+  const char *p = value->str, *end = p + value->len;
+  if (!memcmp(p, "D:", 2)) {
+    p += 2;
+  }
+  int fields[] = {0, 1, 1, 0, 0, 0};
+  char text[26] = "0000-01-01T00:00:00";
+  const int starts[] = {0, 5, 8, 11, 14, 17};
+  for (int i = 0; i < 6; i++) {
+    if (i && (p == end || *p == 'Z' || *p == '+' || *p == '-')) {
+      break;
+    }
+    fields[i] = 0;
+    for (int j = 0; j < (i ? 2 : 4); j++) {
+      if (p == end || *p < '0' || *p > '9') {
+        return 0;
+      }
+      fields[i] = fields[i] * 10 + (*p - '0');
+      text[starts[i] + j] = *p++;
+    }
+  }
+  if (p < end && *p == 'Z') {
+    text[19] = *p++;
+  } else if (p < end) {
+    /* Accept both the original trailing apostrophe and PDF 2.0 notation. */
+    if ((end - p != 6 && end - p != 7) || (*p != '+' && *p != '-') || p[3] != '\'' ||
+        (end - p == 7 && p[6] != '\'')) {
+      return 0;
+    }
+    for (int i = 1; i < 6; i++) {
+      if (i != 3 && (p[i] < '0' || p[i] > '9')) {
+        return 0;
+      }
+    }
+    if ((p[1] - '0') * 10 + (p[2] - '0') > 23 || p[4] > '5') {
+      return 0;
+    }
+    memcpy(text + 19, p, 6);
+    text[22] = ':';
+    p = end;
+  }
+  static const int days[] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  int year = fields[0], month = fields[1];
+  int leap = !(year % 4) && (year % 100 || !(year % 400));
+  if (p != end || !month || month > 12 || !fields[2] ||
+      fields[2] > days[month] + (month == 2 && leap) || fields[3] > 23 ||
+      fields[4] > 59 || fields[5] > 59) {
+    return 0;
+  }
+  memcpy(out, text, sizeof text);
+  return 1;
+}
+
+static char *metadata_text(Node *v, size_t *remaining, int *complete) {
+  if (!v) {
+    return NULL;
+  }
+  char *text = NULL;
+  if (v->len <= *remaining) {
+    *remaining -= v->len;
+    text = decode_text(v);
+  }
+  if (!text) {
+    *complete = 0;
+  }
+  return text;
+}
+
+static void page_metadata(Document *d, Node *catalog, Node *leaf, PdfPage *page) {
+  PdfMetadata *m = &page->metadata;
+  PdfPresentation *p = &page->presentation;
+  size_t remaining = 1048576;
+  m->complete = 1;
+  m->trapped = "Unknown";
+  Node *info = optional_field(d, d->trailer, "Info", &m->complete);
+  if (info && info->kind != Dict) {
+    m->complete = 0;
+    info = NULL;
+  }
+  m->title = metadata_text(optional_field(d, info, "Title", &m->complete), &remaining,
+                           &m->complete);
+  if (p->display_doc_title) {
+    p->window_title = m->title;
+    if (!m->complete) {
+      p->complete = 0;
+    }
+  }
+  m->language = metadata_text(optional_field(d, catalog, "Lang", &m->complete),
+                              &remaining, &m->complete);
+  if (!metadata_date(optional_field(d, leaf, "LastModified", &m->complete),
+                     m->page_modified)) {
+    m->complete = 0;
+  }
+  if (!info) {
+    return;
+  }
+  const char *keys[] = {"Author",  "Subject",  "Keywords",
+                        "Creator", "Producer", "GTS_PDFXVersion"};
+  char **fields[] = {&m->author,  &m->subject,  &m->keywords,
+                     &m->creator, &m->producer, &m->pdfx_version};
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+    *fields[i] = metadata_text(optional_field(d, info, keys[i], &m->complete),
+                               &remaining, &m->complete);
+  }
+  if (!metadata_date(optional_field(d, info, "CreationDate", &m->complete),
+                     m->created)) {
+    m->complete = 0;
+  }
+  if (!metadata_date(optional_field(d, info, "ModDate", &m->complete), m->modified)) {
+    m->complete = 0;
+  }
+  Node *trap = optional_field(d, info, "Trapped", &m->complete);
+  if (named(trap, "True")) {
+    m->trapped = "True";
+  } else if (named(trap, "False")) {
+    m->trapped = "False";
+  } else if (trap && !named(trap, "Unknown")) {
+    m->complete = 0;
+  }
+  Node *array = optional_field(d, info, "AAPL:Keywords", &m->complete);
+  if (array) {
+    PdfStrings *list = &m->apple_keywords;
+    if (array->kind != Array || array->count > 1024 ||
+        (array->count && !(list->items = calloc(array->count, sizeof *list->items)))) {
+      m->complete = 0;
+      return;
+    }
+    for (Node *it = array->first; it; it = it->next) {
+      char *text = metadata_text(resolve(d, it), &remaining, &m->complete);
+      if (!text) {
+        m->complete = 0;
+        break;
+      }
+      list->items[list->count++] = text;
+    }
+  }
 }
 
 static int presentation_choice(Document *d, Node *owner, const char *key,
@@ -325,17 +487,6 @@ static void pdf_presentation(Document *d, Node *catalog, PdfPage *page, int requ
       p->complete = 0;
     } else {
       *results[i] = flag && flag->number;
-    }
-  }
-  if (p->display_doc_title) {
-    Node *info = presentation_field(d, d->trailer, "Info", p);
-    if (info && info->kind != Dict) {
-      p->complete = 0;
-      return;
-    }
-    Node *title = presentation_field(d, info, "Title", p);
-    if (title && !(p->window_title = decode_text(title))) {
-      p->complete = 0;
     }
   }
 }
@@ -3485,6 +3636,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   pdf_annotations(d, catalog, info.page, notes, page, requested);
   pdf_presentation(d, catalog, page, requested);
   page_transition(d, info.page, &page->presentation);
+  page_metadata(d, catalog, info.page, page);
   pdf_open_actions(d, catalog, page);
   pdf_outlines(d, catalog, page, requested);
   pdf_articles(d, catalog, info.page, page, requested);
