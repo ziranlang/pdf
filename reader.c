@@ -341,6 +341,16 @@ static cairo_surface_t *image_opacity(Painter *p, Node *s, int binary, int w, in
       table[sample] = (unsigned char)round(255 * alpha * opacity);
     }
   }
+  /* Expand complete packed bytes in one copy. Handle row padding separately. */
+  unsigned char expanded[256][8];
+  int packed = bits == 1 && width >= 8 && size >= 256;
+  if (packed) {
+    for (int byte = 0; byte < 256; byte++) {
+      for (int bit = 0; bit < 8; bit++) {
+        expanded[byte][bit] = table[(byte >> (7 - bit)) & 1];
+      }
+    }
+  }
   for (int y = 0; y < height; y++) {
     const unsigned char *row = data.p + y * (size / height);
     unsigned char *out = cairo_image_surface_get_data(surface) +
@@ -349,7 +359,13 @@ static cairo_surface_t *image_opacity(Painter *p, Node *s, int binary, int w, in
       memcpy(out, row, width);
       continue;
     }
-    for (int x = 0; x < width; x++) {
+    int x = 0;
+    if (packed) {
+      for (; x + 8 <= width; x += 8) {
+        memcpy(out + x, expanded[row[x / 8]], 8);
+      }
+    }
+    for (; x < width; x++) {
       int bit = x * bits;
       int sample = (row[bit / 8] >> (8 - bits - bit % 8)) & max;
       out[x] = table[sample];
@@ -391,9 +407,17 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       gray_page(p->canvas->cr, data.p, w, h)) {
     return;
   }
-  int rgb = !matted && n == 3 && bits == 8 && !masked && range[0] == 0 &&
-            range[1] == 1 && range[2] == 0 && range[3] == 1 && range[4] == 0 &&
-            range[5] == 1;
+  int rgb = !matted && n == 3 && bits == 8 && range[0] == 0 && range[1] == 1 &&
+            range[2] == 0 && range[3] == 1 && range[4] == 0 && range[5] == 1;
+  /* Color keys compare raw samples, including both endpoints. */
+  unsigned char keyed[3][256];
+  if (rgb && masked) {
+    for (int i = 0; i < 3; i++) {
+      for (int s = 0; s < 256; s++) {
+        keyed[i][s] = s >= bounds[2 * i] && s <= bounds[2 * i + 1];
+      }
+    }
+  }
   uint32_t ink = 255;
   if (stencil) {
     for (int j = 0; j < 3; j++) {
@@ -419,8 +443,9 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     }
     if (rgb) {
       for (int x = 0; x < w; x++) {
-        dest[x] =
-            0xff000000u | (row[3 * x] << 16) | (row[3 * x + 1] << 8) | row[3 * x + 2];
+        unsigned r = row[3 * x], g = row[3 * x + 1], b = row[3 * x + 2];
+        int hidden = masked && (keyed[0][r] & keyed[1][g] & keyed[2][b]);
+        dest[x] = hidden ? 0 : 0xff000000u | (r << 16) | (g << 8) | b;
       }
       continue;
     }
