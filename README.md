@@ -38,6 +38,8 @@ Lab images, indexed palettes and vectors use the same white adaptation after
 CIE lightness and chroma conversion. Axial and radial gradients map their domain
 through the same functions as spot colors, with independent endpoint
 extension and local bounding boxes. Nonlinear curves use 64 intervals.
+Each page retains its last gradient pattern for reuse with the same shading
+and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device
 or calibrated alternates, one-input Type 0 sampled functions with linear
 interpolation, Type 2 interpolation and a bounded affine subset

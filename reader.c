@@ -117,6 +117,8 @@ typedef struct {
   size_t used, capacity;
   int depth;
   size_t pixels;
+  Node *shading, *shading_resources;
+  cairo_pattern_t *gradient;
 } Canvas;
 
 typedef struct {
@@ -706,33 +708,31 @@ static int gradient_positions(const PdfFunction *fn, const double *domain,
   return count;
 }
 
-static void shading(Painter *p, Node *v) {
+static cairo_pattern_t *build_gradient(Painter *p, Node *v) {
   Document *d = p->canvas->d;
-  cairo_t *cr = p->canvas->cr;
-  double xy[6], domain[2] = {0, 1}, box[4];
+  double xy[6], domain[2] = {0, 1};
   int kind = whole(get(d, v, "ShadingType"), 0);
-  Node *bounds = get(d, v, "BBox"), *interval = get(d, v, "Domain");
+  Node *interval = get(d, v, "Domain");
   if ((kind != 2 && kind != 3) ||
       !exact_numbers(d, get(d, v, "Coords"), xy, kind == 2 ? 4 : 6) ||
       (kind == 3 && (xy[2] < 0 || xy[5] < 0)) ||
-      (bounds && !exact_numbers(d, bounds, box, 4)) ||
       (interval && !exact_numbers(d, interval, domain, 2))) {
-    return;
+    return NULL;
   }
   Palette space;
   int n = color_space(p, get(d, v, "ColorSpace"), &space, 0);
   if (!n || space.bytes || space.nonmarking) {
-    return;
+    return NULL;
   }
   PdfFunction *fn = read_function(d, get(d, v, "Function"), n);
   if (!fn || fn->size > 4096) {
-    return;
+    return NULL;
   }
   double regular[65];
   double *positions =
       fn->samples ? reserve(d, (67 + fn->size) * sizeof(double)) : regular;
   if (!positions) {
-    return;
+    return NULL;
   }
   int count = gradient_positions(fn, domain, positions);
   cairo_pattern_t *gradient =
@@ -768,6 +768,33 @@ static void shading(Painter *p, Node *v) {
   if (start && !end) {
     cairo_pattern_add_color_stop_rgba(gradient, 1, 0, 0, 0, 0);
   }
+  return gradient;
+}
+
+static void shading(Painter *p, Node *v) {
+  Canvas *canvas = p->canvas;
+  cairo_t *cr = canvas->cr;
+  Document *d = canvas->d;
+  double box[4];
+  Node *bounds = get(d, v, "BBox");
+  if (bounds && !exact_numbers(d, bounds, box, 4)) {
+    return;
+  }
+  /* Reuse only the immutable pattern. The current transform, clip and
+   * opacity apply at paint time. Forms may rebind a named color space. */
+  if (!canvas->gradient || canvas->shading != v ||
+      canvas->shading_resources != p->resources) {
+    cairo_pattern_t *gradient = build_gradient(p, v);
+    if (!gradient) {
+      return;
+    }
+    if (canvas->gradient) {
+      cairo_pattern_destroy(canvas->gradient);
+    }
+    canvas->gradient = gradient;
+    canvas->shading = v;
+    canvas->shading_resources = p->resources;
+  }
   cairo_save(cr);
   if (bounds) {
     /* The current path is not part of Cairo's saved graphics state. */
@@ -778,10 +805,9 @@ static void shading(Painter *p, Node *v) {
     cairo_append_path(cr, path);
     cairo_path_destroy(path);
   }
-  cairo_set_source(cr, gradient);
+  cairo_set_source(cr, canvas->gradient);
   cairo_paint_with_alpha(cr, p->s.fill.alpha);
   cairo_restore(cr);
-  cairo_pattern_destroy(gradient);
 }
 
 static size_t image_size(int w, int h, int n, int bits) {
@@ -1738,6 +1764,9 @@ static int render_page(Document *d, int index, int edge, PdfPage *page) {
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, notes, page);
   appearances(&p, notes, catalog);
+  if (canvas.gradient) {
+    cairo_pattern_destroy(canvas.gradient);
+  }
   page->text = canvas.text ? canvas.text : copy_text("");
   int ok = page->text && !d->error && !cairo_status(cr) &&
            !cairo_surface_status(page->surface);
