@@ -244,8 +244,15 @@ static size_t image_size(int w, int h, int n, int bits) {
              : 0;
 }
 
+static int image_flag(Node *v) {
+  return v && v->kind == Boolean && v->number;
+}
+
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
-                  Node *mask) {
+                  Node *mask, int stencil, int interpolate) {
+  if (stencil && (bits != 1 || n != 1)) {
+    return;
+  }
   size_t size = image_size(w, h, n, bits);
   if (!size || !data.p || size > (size_t)(data.end - data.p) ||
       (size_t)w * h > 16777216 || p->canvas->pixels + (size_t)w * h > 67108864) {
@@ -256,6 +263,13 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   double range[8] = {0, 1, 0, 1, 0, 1, 0, 1}, bounds[8];
   numbers(d, decode, range, 2 * n);
   int masked = numbers(d, mask, bounds, 2 * n);
+  int gray = n == 1 && bits == 8 && !masked && range[0] == 0 && range[1] == 1;
+  uint32_t ink = 255;
+  if (stencil) {
+    for (int j = 0; j < 3; j++) {
+      ink = (ink << 8) | (unsigned)round(255 * p->s.fill.rgb[j]);
+    }
+  }
   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
   if (cairo_surface_status(surface)) {
     cairo_surface_destroy(surface);
@@ -266,6 +280,19 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     const unsigned char *row = data.p + y * (size / h);
     uint32_t *dest = (uint32_t *)(cairo_image_surface_get_data(surface) +
                                   y * cairo_image_surface_get_stride(surface));
+    if (gray) {
+      for (int x = 0; x < w; x++) {
+        dest[x] = 0xff000000u | row[x] * 0x010101u;
+      }
+      continue;
+    }
+    if (stencil) {
+      for (int x = 0; x < w; x++) {
+        int bit = (row[x / 8] >> (7 - x % 8)) & 1;
+        dest[x] = range[bit] == 0 ? ink : 0;
+      }
+      continue;
+    }
     for (int x = 0; x < w; x++) {
       int hidden = masked;
       double samples[4];
@@ -291,7 +318,21 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   cairo_translate(cr, 0, 1);
   cairo_scale(cr, 1. / w, -1. / h);
   cairo_set_source_surface(cr, surface, 0, 0);
-  cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+  cairo_pattern_t *pattern = cairo_get_source(cr);
+  if (interpolate) {
+    /* Clamp the filter at edge texels without painting outside the image.
+     * Cairo save/restore does not preserve the current path. */
+    cairo_path_t *path = cairo_copy_path(cr);
+    cairo_new_path(cr);
+    cairo_rectangle(cr, 0, 0, w, h);
+    cairo_clip(cr);
+    cairo_append_path(cr, path);
+    cairo_path_destroy(path);
+    cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD);
+    cairo_pattern_set_filter(pattern, CAIRO_FILTER_BILINEAR);
+  } else {
+    cairo_pattern_set_filter(pattern, CAIRO_FILTER_NEAREST);
+  }
   cairo_paint_with_alpha(cr, p->s.fill.alpha);
   cairo_restore(cr);
   cairo_surface_destroy(surface);
@@ -299,7 +340,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
 
 static void inline_image(Painter *p, Cursor *c) {
   Document *d = p->canvas->d;
-  int w = 0, h = 0, bits = 8, n = 1;
+  int w = 0, h = 0, n = 1, stencil = 0, interpolate = 0;
+  Node *depth = NULL, *decode = NULL;
   for (int i = 0; i < 64; i++) {
     if (accept(c, "ID")) {
       if (c->p == c->end || !space(*c->p)) {
@@ -308,6 +350,7 @@ static void inline_image(Painter *p, Cursor *c) {
       if (*c->p++ == '\r' && c->p < c->end && *c->p == '\n') {
         c->p++;
       }
+      int bits = whole(depth, stencil ? 1 : 8);
       size_t size = image_size(w, h, n, bits);
       if (!size || size > (size_t)(c->end - c->p)) {
         break;
@@ -317,7 +360,7 @@ static void inline_image(Painter *p, Cursor *c) {
       if (!accept(c, "EI")) {
         break;
       }
-      image(p, data, w, h, n, bits, NULL, NULL);
+      image(p, data, w, h, n, bits, decode, NULL, stencil, interpolate);
       return;
     }
     Node *key = parse(d, c, 0, 1), *v = parse(d, c, 0, 1);
@@ -329,7 +372,13 @@ static void inline_image(Painter *p, Cursor *c) {
     } else if (named(key, "Height") || named(key, "H")) {
       h = whole(v, 0);
     } else if (named(key, "BitsPerComponent") || named(key, "BPC")) {
-      bits = whole(v, 0);
+      depth = v;
+    } else if (named(key, "IM") || named(key, "ImageMask")) {
+      stencil = image_flag(v);
+    } else if (named(key, "I") || named(key, "Interpolate")) {
+      interpolate = image_flag(v);
+    } else if (named(key, "D") || named(key, "Decode")) {
+      decode = v;
     } else if (named(key, "CS") || named(key, "ColorSpace")) {
       n = components(v);
     }
@@ -392,9 +441,11 @@ static void xobject(Painter *p, Node *s) {
   if (named(type, "Form")) {
     nested(p, s, get(d, s, "Resources"), 1);
   } else if (named(type, "Image")) {
+    int stencil = image_flag(get(d, s, "ImageMask"));
     image(p, payload(d, s), whole(get(d, s, "Width"), 0), whole(get(d, s, "Height"), 0),
-          components(get(d, s, "ColorSpace")), whole(get(d, s, "BitsPerComponent"), 8),
-          get(d, s, "Decode"), get(d, s, "Mask"));
+          components(get(d, s, "ColorSpace")),
+          whole(get(d, s, "BitsPerComponent"), stencil ? 1 : 8), get(d, s, "Decode"),
+          get(d, s, "Mask"), stencil, image_flag(get(d, s, "Interpolate")));
   }
 }
 
