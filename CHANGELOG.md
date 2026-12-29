@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Read embedded PDF navigation paths without opening files and speed up link parsing.
+- Read bookmark trees, styles and embedded PDF targets without opening files, and speed up named links.
 
 - Read page, Screen and widget navigation actions and measure split button captions with explicit font metrics.
 

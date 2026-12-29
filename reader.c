@@ -1,5 +1,6 @@
 #include "reader.h"
 #include "annotations.h"
+#include "outlines.h"
 #include "objects.h"
 #include "files.h"
 #include "labels.h"
@@ -56,6 +57,15 @@ void pdf_page_clear(PdfPage *page) {
     clear_link(page->links + i);
   }
   free(page->links);
+  for (size_t i = 0; i < page->outline_count; i++) {
+    PdfOutline *item = page->outlines + i;
+    free(item->title);
+    for (size_t j = 0; j < item->action_count; j++) {
+      clear_link(item->actions + j);
+    }
+    free(item->actions);
+  }
+  free(page->outlines);
   pdf_files_clear(page);
   if (page->surface) {
     cairo_surface_destroy(page->surface);
@@ -3056,6 +3066,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   Canvas canvas = {.d = d, .cr = cr, .view = view, .page = info.page};
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, catalog, info.page, notes, page, requested);
+  pdf_outlines(d, catalog, page, requested);
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);
   index_layers(&canvas, get(d, catalog, "OCProperties"), scale / page->user_unit);
   Painter p = {.canvas = &canvas, .resources = info.resources};

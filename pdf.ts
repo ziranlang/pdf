@@ -276,7 +276,7 @@ export interface PdfTargetStep {
 }
 
 export interface PdfNavigation {
-  /** Annotation index, or -1 for a page's own open and close events. */
+  /** Annotation index, or -1 for page events and outline actions. */
   annotation: number;
   action: "Dest" | "GoTo" | "GoToR" | "GoToE" | "Named" | "URI";
   /** Index of the action containing this Next entry, or -1 for the primary target. */
@@ -370,7 +370,24 @@ export interface PdfWidget {
   topIndex: number;
 }
 
+export interface PdfOutline {
+  title: string;
+  /** Index in outlines, or -1 for a top-level bookmark. */
+  parent: number;
+  visible: boolean;
+  expanded: boolean;
+  color: string;
+  italic: boolean;
+  bold: boolean;
+  structureNumber: number;
+  structureGeneration: number;
+  /** Passive destinations. Each action parent indexes this bookmark's list. */
+  actions: PdfNavigation[];
+}
+
 export interface PdfPage {
+  outlines: PdfOutline[];
+  outlinesComplete: boolean;
   widgets: PdfWidget[];
   widgetsComplete: boolean;
   widgetActions: PdfWidgetAction[];

@@ -66,6 +66,14 @@ typedef struct {
 } PdfLink;
 
 typedef struct {
+  char *title;
+  char color[8];
+  int parent, visible, expanded, flags, structure_number, structure_generation;
+  PdfLink *actions;
+  size_t action_count;
+} PdfOutline;
+
+typedef struct {
   char **items;
   size_t count;
 } PdfStrings;
@@ -100,6 +108,9 @@ typedef struct {
 } PdfWidget;
 
 typedef struct {
+  PdfOutline *outlines;
+  size_t outline_count;
+  int outlines_complete;
   PdfWidget *widgets;
   size_t widget_count;
   int widgets_complete;

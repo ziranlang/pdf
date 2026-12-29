@@ -242,6 +242,23 @@ No attachment or action is opened. `annotationsComplete` is false when reading
 fails, the declared annotation type or page is inconsistent, a link cannot
 be resolved on the page, or the page exceeds 1,024 entries or 1 MiB of annotation strings.
 
+### Bookmarks
+
+`outlines` contains the document's bookmarks in depth-first order on every
+page. `parent` indexes that list, with -1 for a top-level item. `expanded`
+records a positive child count. `visible` means all ancestors are expanded.
+Collapsed branches keep their children. Each item includes a decoded title,
+RGB color, italic and bold flags, and the object number and generation of its
+structure element (both zero when absent).
+
+`actions` contains the item's passive destinations and action chain. Each
+`parent` in that chain indexes the same item's actions. The annotation index
+is -1. Named page commands start from the requested page for each item.
+The reader never follows an action. Broken tree links, inconsistent counts,
+invalid attributes and unsupported actions clear `outlinesComplete`. The
+reader retains the verified prefix of a broken tree. It reads up to 32 levels,
+1,024 items, 1,024 actions and 1 MiB of title and action strings per page.
+
 ### Link targets
 
 `links` lists Link annotations in page order, with each primary target followed

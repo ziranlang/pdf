@@ -20,7 +20,9 @@ typedef struct {
   int slots;
   Node *scan_parent, *scan_item;
   int scan_offset;
-  size_t capacity, remaining, target_steps;
+  size_t capacity, remaining, target_steps, total;
+  Node *name_leaf, **name_pairs;
+  int indexed_names;
   int current, annotation;
   const char *highlight, *trigger;
 } LinkReader;
@@ -44,7 +46,7 @@ static int destination_page(LinkReader *r, Node *target) {
      * Slots hold the first occurrence in this parent. A collision or a
      * different parent never supplies an offset for another child. */
     if (!r->offsets && kids->count >= 16 &&
-        (r->page->annotation_count > 1 || *r->length)) {
+        (r->page->annotation_count > 1 || r->total)) {
       r->scan_parent = NULL;
       r->slots = d->size < 8192 ? d->size : 8192;
       r->offsets = reserve(d, r->slots * sizeof *r->offsets);
@@ -120,14 +122,50 @@ static int compare_key(Node *a, Node *b) {
   return delta ? delta : (a->len > b->len) - (a->len < b->len);
 }
 
-static Node *destination_name(Document *d, Node *tree, Node *key) {
+static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
+  Document *d = r->d;
   for (int depth = 0; depth < 32 && tree && tree->kind == Dict; depth++) {
     Node *names = get(d, tree, "Names"), *kids = get(d, tree, "Kids");
     if (names && kids) {
       return NULL;
     }
     if (names && names->kind == Array && !(names->count % 2)) {
-      for (Node *it = names->first; it; it = it->next->next) {
+      /* Index only a repeatedly used, wide leaf. Extend its sorted prefix
+       * lazily so unrelated malformed entries never hide an earlier match. */
+      if (!r->name_leaf && names->count >= 64 && names->count <= 8192 && r->total) {
+        r->name_pairs = reserve(d, (names->count / 2) * sizeof *r->name_pairs);
+        if (!r->name_pairs) {
+          return NULL;
+        }
+        r->name_leaf = names;
+      }
+      int cache = r->name_leaf == names;
+      Node *it = names->first;
+      if (cache && r->indexed_names) {
+        int low = 0, high = r->indexed_names;
+        while (low < high) {
+          int mid = low + (high - low) / 2;
+          Node *pair = r->name_pairs[mid], *k = resolve(d, pair);
+          if ((d->work += 1 + (k->len < key->len ? k->len : key->len)) > 5000000) {
+            d->error = 1;
+            return NULL;
+          }
+          int cmp = compare_key(k, key);
+          if (!cmp) {
+            return resolve(d, pair->next);
+          }
+          if (cmp < 0) {
+            low = mid + 1;
+          } else {
+            high = mid;
+          }
+        }
+        if (low < r->indexed_names) {
+          return NULL;
+        }
+        it = r->name_pairs[low - 1]->next->next;
+      }
+      for (; it; it = it->next->next) {
         Node *k = resolve(d, it);
         if (!k || k->kind != String || !it->next) {
           return NULL;
@@ -135,6 +173,15 @@ static Node *destination_name(Document *d, Node *tree, Node *key) {
         if ((d->work += 1 + (k->len < key->len ? k->len : key->len)) > 5000000) {
           d->error = 1;
           return NULL;
+        }
+        if (cache) {
+          if (k->len > 4096 ||
+              (r->indexed_names &&
+               compare_key(resolve(d, r->name_pairs[r->indexed_names - 1]), k) >= 0)) {
+            cache = 0;
+          } else {
+            r->name_pairs[r->indexed_names++] = it;
+          }
         }
         int cmp = compare_key(k, key);
         if (!cmp) {
@@ -182,7 +229,7 @@ static int destination(LinkReader *r, Node *dest, PdfLink *link) {
     }
     dest = dest->kind == Name
                ? get(d, get(d, catalog, "Dests"), dest->str)
-               : destination_name(d, get(d, get(d, catalog, "Names"), "Dests"), dest);
+               : destination_name(r, get(d, get(d, catalog, "Names"), "Dests"), dest);
     if (dest && dest->kind == Dict) {
       dest = get(d, dest, "D");
     }
@@ -436,7 +483,7 @@ static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
                          unsigned depth) {
   size_t *length = r->length;
   PdfLink **items = r->items;
-  if (depth >= 32 || (*length) >= 1024) {
+  if (depth >= 32 || r->total >= 1024) {
     return 0;
   }
   if (action) {
@@ -451,7 +498,7 @@ static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
     r->path[depth] = action;
   }
   if ((*length) == r->capacity) {
-    size_t count = r->capacity ? 2 * r->capacity : 8;
+    size_t count = r->capacity ? 2 * r->capacity : (r->annotation < 0 ? 1 : 8);
     PdfLink *links = realloc((*items), count * sizeof *links);
     if (!links) {
       return 0;
@@ -475,6 +522,7 @@ static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
   }
   int index = (int)(*length);
   (*items)[(*length)++] = link;
+  r->total++;
   Node *raw = raw_field(r->d, action, "Next");
   if (!raw || raw->kind == Null) {
     return 1;

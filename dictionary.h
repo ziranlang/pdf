@@ -388,6 +388,14 @@ static Node *parse(Document *d, Cursor *c, int depth, int content) {
       v->number = -v->number;
     }
     if (!content && v->kind == Integer && v->number > 0 && v->number <= 2147483647) {
+      /* The usual generation-zero suffix needs no second token scan. */
+      if (c->end - c->p >= 4 && !memcmp(c->p, " 0 R", 4) &&
+          (c->end - c->p == 4 || delim(c->p[4]))) {
+        v->kind = Reference;
+        v->id = (int)v->number;
+        c->p += 4;
+        return v;
+      }
       Cursor look = *c;
       int gen = natural(&look);
       if (gen >= 0 && gen <= 65535 && accept(&look, "R")) {
