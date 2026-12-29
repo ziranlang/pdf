@@ -30,8 +30,10 @@ and web uses `tools/web/cairo.sh`.
 
 The reader handles classic and stream cross-references, compressed objects,
 incremental updates, Flate streams, vector paths, basic Latin text, Type 3
-characters, forms, selected images and annotation appearances. The reader uses Cairo A8
-surfaces for one-bit explicit image masks and separate DeviceGray soft masks (1, 2, 4 or 8 bits), preserving
+characters, forms, selected images and annotation appearances. Indexed images
+and vector colors share the reader's device gray, RGB and CMYK conversion
+and string or stream lookup tables. Cairo A8 surfaces handle one-bit explicit
+image masks and separate DeviceGray soft masks (1, 2, 4 or 8 bits), preserving
 independent mask dimensions and interpolation without a new dependency. Complex
 PDFs can have missing marks or inaccurate text. Embedded TrueType and CID
 fonts, ToUnicode maps, JPEG and JPX streams, complex patterns and damaged

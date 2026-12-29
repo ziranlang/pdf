@@ -70,6 +70,12 @@ static int page_tree(Document *d, Node *node, int *index, PageInfo inherited,
 }
 
 typedef struct {
+  const unsigned char *bytes;
+  int high, channels;
+} Palette;
+
+typedef struct {
+  Palette palette;
   double rgb[3], alpha;
   int components;
 } Color;
@@ -115,6 +121,69 @@ static int components(Node *v) {
   return named(v, "DeviceRGB") || named(v, "RGB")     ? 3
          : named(v, "DeviceCMYK") || named(v, "CMYK") ? 4
                                                       : 1;
+}
+
+static int device_channels(Document *d, Node *space) {
+  if (space && space->kind == Array && space->count == 1) {
+    space = at(d, space, 0);
+  }
+  if (named(space, "DeviceGray") || named(space, "G")) {
+    return 1;
+  }
+  int n = components(space);
+  return n == 1 ? 0 : n;
+}
+
+/* Return the number of source components. Indexed samples address a lookup
+ * string or decoded stream, which may contain embedded zero bytes. */
+static int color_space(Painter *p, Node *space, Palette *palette) {
+  Document *d = p->canvas->d;
+  *palette = (Palette){0};
+  int n = device_channels(d, space);
+  if (!n && space && space->kind == Name) {
+    space = get(d, get(d, p->resources, "ColorSpace"), space->str);
+    n = device_channels(d, space);
+  }
+  if (n || !space || space->kind != Array || space->count != 4) {
+    return n;
+  }
+  Node *family = at(d, space, 0);
+  if (!named(family, "Indexed") && !named(family, "I")) {
+    return 0;
+  }
+  int channels = device_channels(d, at(d, space, 1));
+  int high = whole(at(d, space, 2), -1);
+  Node *lookup = at(d, space, 3);
+  if (!channels || high < 0 || high > 255 || !lookup) {
+    return 0;
+  }
+  size_t needed = (size_t)(high + 1) * channels;
+  const unsigned char *bytes;
+  if (lookup->kind == String) {
+    if (lookup->len < needed) {
+      return 0;
+    }
+    bytes = (const unsigned char *)lookup->str;
+  } else {
+    Cursor data = payload(d, lookup);
+    if (!data.p || (size_t)(data.end - data.p) < needed) {
+      return 0;
+    }
+    bytes = data.p;
+  }
+  *palette = (Palette){bytes, high, channels};
+  return 1;
+}
+
+static void indexed_color(Color *c, Palette palette, double index) {
+  int entry = (int)round(fmin(palette.high, fmax(0, index)));
+  const unsigned char *bytes = palette.bytes + entry * palette.channels;
+  double samples[4];
+  for (int i = 0; i < palette.channels; i++) {
+    samples[i] = bytes[i] / 255.;
+  }
+  color(c, samples, palette.channels);
+  c->components = 1;
 }
 
 static void matrix(cairo_t *cr, double *v) {
@@ -376,7 +445,8 @@ static cairo_surface_t *image_opacity(Painter *p, Node *s, int binary, int w, in
 }
 
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
-                  Node *mask, int stencil, int interpolate, Node *soft) {
+                  Node *mask, int stencil, int interpolate, Node *soft,
+                  Palette palette) {
   if (stencil && (bits != 1 || n != 1)) {
     return;
   }
@@ -388,6 +458,10 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   p->canvas->pixels += (size_t)w * h;
   Document *d = p->canvas->d;
   double range[8] = {0, 1, 0, 1, 0, 1, 0, 1}, bounds[8];
+  if (palette.bytes) {
+    /* The default Decode spans the sample depth, not the palette size. */
+    range[1] = (1 << bits) - 1;
+  }
   numbers(d, decode, range, 2 * n);
   double matte[4];
   int matted = 0;
@@ -401,8 +475,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     }
   }
   int masked = !opacity && numbers(d, mask, bounds, 2 * n);
-  int gray =
-      !matted && n == 1 && bits == 8 && !masked && range[0] == 0 && range[1] == 1;
+  int gray = !palette.bytes && !matted && n == 1 && bits == 8 && !masked &&
+             range[0] == 0 && range[1] == 1;
   if (!opacity && gray && p->s.fill.alpha == 1 &&
       gray_page(p->canvas->cr, data.p, w, h)) {
     return;
@@ -473,12 +547,17 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
         /* Undo preblending in the source color space before conversion. */
         double a = alpha[x] / 255.;
         for (int i = 0; i < n; i++) {
-          samples[i] = a ? unit(matte[i] + (samples[i] - matte[i]) / a) : 0;
+          double value = a ? matte[i] + (samples[i] - matte[i]) / a : 0;
+          samples[i] = palette.bytes ? value : unit(value);
         }
         alpha[x] = (unsigned char)round(alpha[x] * p->s.fill.alpha);
       }
       Color c = {0};
-      color(&c, samples, n);
+      if (palette.bytes) {
+        indexed_color(&c, palette, samples[0]);
+      } else {
+        color(&c, samples, n);
+      }
       uint32_t pixel = 255;
       for (int j = 0; j < 3; j++) {
         pixel = (pixel << 8) | (unsigned)round(255 * c.rgb[j]);
@@ -534,6 +613,7 @@ static void inline_image(Painter *p, Cursor *c) {
   Document *d = p->canvas->d;
   int w = 0, h = 0, n = 1, stencil = 0, interpolate = 0;
   Node *depth = NULL, *decode = NULL;
+  Palette palette = {0};
   for (int i = 0; i < 64; i++) {
     if (accept(c, "ID")) {
       if (c->p == c->end || !space(*c->p)) {
@@ -552,7 +632,7 @@ static void inline_image(Painter *p, Cursor *c) {
       if (!accept(c, "EI")) {
         break;
       }
-      image(p, data, w, h, n, bits, decode, NULL, stencil, interpolate, NULL);
+      image(p, data, w, h, n, bits, decode, NULL, stencil, interpolate, NULL, palette);
       return;
     }
     Node *key = parse(d, c, 0, 1), *v = parse(d, c, 0, 1);
@@ -572,7 +652,7 @@ static void inline_image(Painter *p, Cursor *c) {
     } else if (named(key, "D") || named(key, "Decode")) {
       decode = v;
     } else if (named(key, "CS") || named(key, "ColorSpace")) {
-      n = components(v);
+      n = color_space(p, v, &palette);
     }
   }
   d->error = 1;
@@ -634,11 +714,15 @@ static void xobject(Painter *p, Node *s) {
     nested(p, s, get(d, s, "Resources"), 1);
   } else if (named(type, "Image")) {
     int stencil = image_flag(get(d, s, "ImageMask"));
+    Palette palette = {0};
+    int n = stencil ? 1 : color_space(p, get(d, s, "ColorSpace"), &palette);
+    if (!n) {
+      return;
+    }
     image(p, payload(d, s), whole(get(d, s, "Width"), 0), whole(get(d, s, "Height"), 0),
-          components(get(d, s, "ColorSpace")),
-          whole(get(d, s, "BitsPerComponent"), stencil ? 1 : 8), get(d, s, "Decode"),
+          n, whole(get(d, s, "BitsPerComponent"), stencil ? 1 : 8), get(d, s, "Decode"),
           get(d, s, "Mask"), stencil, image_flag(get(d, s, "Interpolate")),
-          get(d, s, "SMask"));
+          get(d, s, "SMask"), palette);
   }
 }
 
@@ -855,16 +939,24 @@ static void commands(Painter *p, Cursor c) {
     } else if (IS("gs")) {
       graphics_state(p, get(d, get(d, p->resources, "ExtGState"), name));
     } else if (IS("cs") || IS("CS")) {
-      Node *cs = get(d, get(d, p->resources, "ColorSpace"), name);
       Color *col = IS("cs") ? &s->fill : &s->stroke;
-      col->components = components(cs ? cs : arg);
-      memset(col->rgb, 0, sizeof col->rgb);
+      col->components = color_space(p, arg, &col->palette);
+      if (col->palette.bytes) {
+        indexed_color(col, col->palette, 0);
+      } else {
+        memset(col->rgb, 0, sizeof col->rgb);
+      }
     } else if (IS("g") || IS("G") || IS("rg") || IS("RG") || IS("k") || IS("K") ||
                IS("sc") || IS("SC") || IS("scn") || IS("SCN")) {
       Color *col = *op >= 'a' ? &s->fill : &s->stroke;
       int count = (*op == 's' || *op == 'S') ? col->components : n;
       if (n == count && (n == 1 || n == 3 || n == 4)) {
-        color(col, a, n);
+        if ((*op == 's' || *op == 'S') && col->palette.bytes) {
+          indexed_color(col, col->palette, a[0]);
+        } else {
+          col->palette = (Palette){0};
+          color(col, a, n);
+        }
       }
     } else if (IS("Do")) {
       xobject(p, get(d, get(d, p->resources, "XObject"), name));
