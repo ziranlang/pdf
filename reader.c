@@ -70,8 +70,13 @@ static int page_tree(Document *d, Node *node, int *index, PageInfo inherited,
 }
 
 typedef struct {
+  double gamma[3], linear[3][3];
+} Calibration;
+
+typedef struct {
   const unsigned char *bytes;
   int high, channels;
+  Calibration *cal;
 } Palette;
 
 typedef struct {
@@ -134,15 +139,119 @@ static int device_channels(Document *d, Node *space) {
   return n == 1 ? 0 : n;
 }
 
+static int exact_numbers(Document *d, Node *array, double *out, int n) {
+  return array && array->count == n && numbers(d, array, out, n);
+}
+
+/* PDF matrices list the XYZ column for each input component. Compose
+ * Bradford source-white adaptation and XYZ D65 to linear sRGB once. */
+static int calibration(Document *d, Node *space, Palette *palette) {
+  Node *family = at(d, space, 0), *dict = at(d, space, 1);
+  int n = named(family, "CalGray") ? 1 : named(family, "CalRGB") ? 3 : 0;
+  if (!n || !dict || dict->kind != Dict) {
+    return 0;
+  }
+  double white[3], black[3], gamma[3] = {1, 1, 1};
+  double matrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  Node *bp = get(d, dict, "BlackPoint"), *g = get(d, dict, "Gamma"),
+       *m = get(d, dict, "Matrix");
+  if (!exact_numbers(d, get(d, dict, "WhitePoint"), white, 3) || white[0] <= 0 ||
+      white[1] != 1 || white[2] <= 0 ||
+      (bp && (!exact_numbers(d, bp, black, 3) || black[0] || black[1] || black[2]))) {
+    return 0;
+  }
+  if (n == 1) {
+    gamma[0] = num(g, g ? 0 : 1);
+  } else if ((g && !exact_numbers(d, g, gamma, 3)) ||
+             (m && !exact_numbers(d, m, matrix, 9))) {
+    return 0;
+  }
+  for (int i = 0; i < n; i++) {
+    if (gamma[i] <= 0) {
+      return 0;
+    }
+  }
+  Calibration *cal = reserve(d, sizeof *cal);
+  if (!cal) {
+    return 0;
+  }
+  memcpy(cal->gamma, gamma, sizeof gamma);
+  palette->cal = cal;
+  if (n == 1) {
+    /* A neutral scaled by the source white adapts to the same D65 level. */
+    return 1;
+  }
+  static const double d65[3] = {.950455927052, 1, 1.089057750760};
+  static const double cone[3][3] = {
+      {.8951, .2664, -.1614}, {-.7502, 1.7135, .0367}, {.0389, -.0685, 1.0296}};
+  static const double xyz[3][3] = {{.9869929055, -.1470542564, .1599626517},
+                                   {.4323052697, .5183602715, .0492912282},
+                                   {-.0085286646, .0400428217, .9684866958}};
+  static const double rgb[3][3] = {{3.2409699419, -1.5373831776, -.4986107603},
+                                   {-.9692436363, 1.8759675015, .0415550574},
+                                   {.0556300797, -.2039769589, 1.0569715142}};
+  for (int k = 0; k < 3; k++) {
+    double src = 0, dst = 0;
+    for (int j = 0; j < 3; j++) {
+      src += cone[k][j] * white[j];
+      dst += cone[k][j] * d65[j];
+    }
+    if (src <= 1e-12) {
+      palette->cal = NULL;
+      return 0;
+    }
+    for (int channel = 0; channel < 3; channel++) {
+      double weight = 0;
+      for (int j = 0; j < 3; j++) {
+        weight += rgb[channel][j] * xyz[j][k];
+      }
+      for (int input = 0; input < 3; input++) {
+        for (int j = 0; j < 3; j++) {
+          cal->linear[channel][input] +=
+              weight * (dst / src) * cone[k][j] * matrix[3 * input + j];
+        }
+      }
+    }
+  }
+  return 3;
+}
+
+static double srgb(double linear) {
+  double x = unit(linear);
+  return x <= .0031308 ? 12.92 * x : 1.055 * pow(x, 1. / 2.4) - .055;
+}
+
+static void calibrated_color(Color *c, const Calibration *cal, double *v, int n) {
+  double input[3];
+  for (int i = 0; i < n; i++) {
+    input[i] = pow(unit(v[i]), cal->gamma[i]);
+  }
+  if (n == 1) {
+    c->rgb[0] = c->rgb[1] = c->rgb[2] = srgb(input[0]);
+    return;
+  }
+  for (int j = 0; j < 3; j++) {
+    const double *row = cal->linear[j];
+    c->rgb[j] = srgb(row[0] * input[0] + row[1] * input[1] + row[2] * input[2]);
+  }
+}
+
 /* Return the number of source components. Indexed samples address a lookup
  * string or decoded stream, which may contain embedded zero bytes. */
-static int color_space(Painter *p, Node *space, Palette *palette) {
+static int color_space(Painter *p, Node *space, Palette *palette, int inline_image) {
   Document *d = p->canvas->d;
   *palette = (Palette){0};
   int n = device_channels(d, space);
-  if (!n && space && space->kind == Name) {
+  /* G, RGB and CMYK are abbreviations only in inline image dictionaries.
+   * A page may use the same names for calibrated resources. */
+  if (space && space->kind == Name &&
+      (!n || (!inline_image &&
+              (named(space, "G") || named(space, "RGB") || named(space, "CMYK"))))) {
     space = get(d, get(d, p->resources, "ColorSpace"), space->str);
     n = device_channels(d, space);
+  }
+  if (space && space->kind == Array && space->count == 2) {
+    return calibration(d, space, palette);
   }
   if (n || !space || space->kind != Array || space->count != 4) {
     return n;
@@ -151,7 +260,10 @@ static int color_space(Painter *p, Node *space, Palette *palette) {
   if (!named(family, "Indexed") && !named(family, "I")) {
     return 0;
   }
-  int channels = device_channels(d, at(d, space, 1));
+  Node *base = at(d, space, 1);
+  int channels = base && base->kind == Array && base->count == 2
+                     ? calibration(d, base, palette)
+                     : device_channels(d, base);
   int high = whole(at(d, space, 2), -1);
   Node *lookup = at(d, space, 3);
   if (!channels || high < 0 || high > 255 || !lookup) {
@@ -171,7 +283,7 @@ static int color_space(Painter *p, Node *space, Palette *palette) {
     }
     bytes = data.p;
   }
-  *palette = (Palette){bytes, high, channels};
+  *palette = (Palette){bytes, high, channels, palette->cal};
   return 1;
 }
 
@@ -182,7 +294,11 @@ static void indexed_color(Color *c, Palette palette, double index) {
   for (int i = 0; i < palette.channels; i++) {
     samples[i] = bytes[i] / 255.;
   }
-  color(c, samples, palette.channels);
+  if (palette.cal) {
+    calibrated_color(c, palette.cal, samples, palette.channels);
+  } else {
+    color(c, samples, palette.channels);
+  }
   c->components = 1;
 }
 
@@ -275,8 +391,9 @@ static void shading(Painter *p, Node *v) {
       whole(get(d, f, "FunctionType"), 0) != 2) {
     return;
   }
-  int n = components(get(d, v, "ColorSpace"));
-  if (n > 3) {
+  Palette space;
+  int n = color_space(p, get(d, v, "ColorSpace"), &space, 0);
+  if (!n || n > 3 || space.bytes) {
     return;
   }
   numbers(d, get(d, f, "C0"), a, n);
@@ -293,6 +410,11 @@ static void shading(Painter *p, Node *v) {
     for (int j = 0; j < 3; j++) {
       int k = n == 1 ? 0 : j;
       c[j] = a[k] + (b[k] - a[k]) * t;
+    }
+    if (space.cal) {
+      Color stop = {0};
+      calibrated_color(&stop, space.cal, c, n);
+      memcpy(c, stop.rgb, sizeof c);
     }
     cairo_pattern_add_color_stop_rgb(gradient, x, c[0], c[1], c[2]);
   }
@@ -483,14 +605,15 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     }
   }
   int masked = !opacity && numbers(d, mask, bounds, 2 * n);
-  int gray = !palette.bytes && !matted && n == 1 && bits == 8 && !masked &&
-             range[0] == 0 && range[1] == 1;
+  int gray = !palette.cal && !palette.bytes && !matted && n == 1 && bits == 8 &&
+             !masked && range[0] == 0 && range[1] == 1;
   if (!opacity && gray && p->s.fill.alpha == 1 &&
       gray_page(p->canvas->cr, data.p, w, h)) {
     return;
   }
-  int rgb = !matted && n == 3 && bits == 8 && range[0] == 0 && range[1] == 1 &&
-            range[2] == 0 && range[3] == 1 && range[4] == 0 && range[5] == 1;
+  int rgb = !palette.cal && !matted && n == 3 && bits == 8 && range[0] == 0 &&
+            range[1] == 1 && range[2] == 0 && range[3] == 1 && range[4] == 0 &&
+            range[5] == 1;
   /* Color keys compare raw samples, including both endpoints. */
   unsigned char keyed[3][256];
   if (rgb && masked) {
@@ -586,6 +709,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       Color c = {0};
       if (palette.bytes) {
         indexed_color(&c, palette, samples[0]);
+      } else if (palette.cal) {
+        calibrated_color(&c, palette.cal, samples, n);
       } else {
         color(&c, samples, n);
       }
@@ -679,7 +804,7 @@ static void inline_image(Painter *p, Cursor *c) {
     } else if (named(key, "D") || named(key, "Decode")) {
       decode = v;
     } else if (named(key, "CS") || named(key, "ColorSpace")) {
-      n = color_space(p, v, &palette);
+      n = color_space(p, v, &palette, 1);
     }
   }
   d->error = 1;
@@ -742,7 +867,7 @@ static void xobject(Painter *p, Node *s) {
   } else if (named(type, "Image")) {
     int stencil = image_flag(get(d, s, "ImageMask"));
     Palette palette = {0};
-    int n = stencil ? 1 : color_space(p, get(d, s, "ColorSpace"), &palette);
+    int n = stencil ? 1 : color_space(p, get(d, s, "ColorSpace"), &palette, 0);
     if (!n) {
       return;
     }
@@ -967,7 +1092,7 @@ static void commands(Painter *p, Cursor c) {
       graphics_state(p, get(d, get(d, p->resources, "ExtGState"), name));
     } else if (IS("cs") || IS("CS")) {
       Color *col = IS("cs") ? &s->fill : &s->stroke;
-      col->components = color_space(p, arg, &col->palette);
+      col->components = color_space(p, arg, &col->palette, 0);
       if (col->palette.bytes) {
         indexed_color(col, col->palette, 0);
       } else {
@@ -980,6 +1105,8 @@ static void commands(Painter *p, Cursor c) {
       if (n == count && (n == 1 || n == 3 || n == 4)) {
         if ((*op == 's' || *op == 'S') && col->palette.bytes) {
           indexed_color(col, col->palette, a[0]);
+        } else if ((*op == 's' || *op == 'S') && col->palette.cal) {
+          calibrated_color(col, col->palette.cal, a, n);
         } else {
           col->palette = (Palette){0};
           color(col, a, n);
