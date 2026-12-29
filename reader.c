@@ -76,9 +76,22 @@ typedef struct {
 } Calibration;
 
 typedef struct {
+  double offset, slope;
+} Affine;
+
+typedef struct {
+  Calibration *cal;
+  int channels, clipped;
+  double domain[2], range[8], power;
+  Affine output[4];
+} Tint;
+
+typedef struct {
   const unsigned char *bytes;
   int high, channels;
   Calibration *cal;
+  Tint *tint;
+  int nonmarking;
 } Palette;
 
 typedef struct {
@@ -114,7 +127,8 @@ typedef struct {
 } Painter;
 
 static void source_color(cairo_t *cr, Color c) {
-  cairo_set_source_rgba(cr, c.rgb[0], c.rgb[1], c.rgb[2], c.alpha);
+  cairo_set_source_rgba(cr, c.rgb[0], c.rgb[1], c.rgb[2],
+                        c.palette.nonmarking ? 0 : c.alpha);
 }
 
 static void color(Color *c, double *v, int n) {
@@ -265,6 +279,161 @@ static void calibrated_color(Color *c, const Calibration *cal, double *v, int n)
   }
 }
 
+/* Compile the straight-line affine subset of calculator functions once.
+ * Each stack entry represents offset + slope * tint. Reject operations
+ * outside this subset, including products of two varying quantities. */
+static int calculator(Document *d, Node *fn, Tint *t) {
+  Cursor c = payload(d, fn);
+  if (!c.p) {
+    return 0;
+  }
+  skip(&c);
+  if (c.p == c.end || *c.p++ != '{') {
+    return 0;
+  }
+  Affine stack[32] = {{0, 1}};
+  int n = 1;
+  for (int step = 0; step < 256; step++) {
+    skip(&c);
+    if (c.p == c.end) {
+      return 0;
+    }
+    if (*c.p == '}') {
+      c.p++;
+      skip(&c);
+      if (c.p != c.end || n != t->channels) {
+        return 0;
+      }
+      memcpy(t->output, stack, n * sizeof *stack);
+      return 1;
+    }
+    int subtract = 0;
+    if (n && n < 32 && accept(&c, "dup")) {
+      stack[n] = stack[n - 1];
+      n++;
+    } else if (n && accept(&c, "pop")) {
+      n--;
+    } else if (n >= 2 && accept(&c, "exch")) {
+      Affine a = stack[n - 2];
+      stack[n - 2] = stack[n - 1];
+      stack[n - 1] = a;
+    } else if (n >= 2 && accept(&c, "roll")) {
+      Affine j = stack[--n], k = stack[--n];
+      if (j.slope || k.slope || k.offset < 1 || k.offset > n ||
+          trunc(k.offset) != k.offset || trunc(j.offset) != j.offset) {
+        return 0;
+      }
+      int count = (int)k.offset, shift = (int)fmod(j.offset, count);
+      Affine copy[32];
+      memcpy(copy, stack + n - count, count * sizeof *stack);
+      for (int i = 0; i < count; i++) {
+        stack[n - count + (i + shift + count) % count] = copy[i];
+      }
+    } else if (n >= 2 && accept(&c, "mul")) {
+      Affine b = stack[--n], *a = &stack[n - 1];
+      if (a->slope && b.slope) {
+        return 0;
+      }
+      a->slope = a->slope * b.offset + a->offset * b.slope;
+      a->offset *= b.offset;
+    } else if (n >= 2 && (accept(&c, "add") || (subtract = accept(&c, "sub")))) {
+      double sign = subtract ? -1 : 1;
+      Affine b = stack[--n];
+      stack[n - 1].slope += sign * b.slope;
+      stack[n - 1].offset += sign * b.offset;
+    } else {
+      if (n == 32 || !strchr("+-.0123456789", *c.p)) {
+        return 0;
+      }
+      Node *v = parse(d, &c, 0, 1);
+      if (!numeric(v)) {
+        return 0;
+      }
+      stack[n++] = (Affine){v->number, 0};
+    }
+    if (n && (!isfinite(stack[n - 1].offset) || !isfinite(stack[n - 1].slope))) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static int separation(Document *d, Node *space, Palette *palette) {
+  Node *name = at(d, space, 1), *base = at(d, space, 2), *fn = at(d, space, 3);
+  if (!name || name->kind != Name) {
+    return 0;
+  }
+  if (named(name, "None")) {
+    palette->nonmarking = 1;
+    return 1;
+  }
+  Palette alt = {0};
+  int n = base && base->kind == Array && base->count == 2 ? calibration(d, base, &alt)
+                                                          : device_channels(d, base);
+  int kind = whole(get(d, fn, "FunctionType"), -1);
+  if (!n || (kind != 2 && kind != 4)) {
+    return 0;
+  }
+  Tint *t = reserve(d, sizeof *t);
+  if (!t || !exact_numbers(d, get(d, fn, "Domain"), t->domain, 2) ||
+      t->domain[0] > t->domain[1]) {
+    return 0;
+  }
+  t->cal = alt.cal;
+  t->channels = n;
+  Node *range = get(d, fn, "Range");
+  if (range || kind == 4) {
+    if (!exact_numbers(d, range, t->range, 2 * n)) {
+      return 0;
+    }
+    for (int i = 0; i < n; i++) {
+      if (t->range[2 * i] > t->range[2 * i + 1]) {
+        return 0;
+      }
+    }
+    t->clipped = 1;
+  }
+  if (kind == 4) {
+    t->power = 1;
+    if (!calculator(d, fn, t)) {
+      return 0;
+    }
+  } else {
+    double start[4] = {0}, end[4] = {1};
+    Node *a = get(d, fn, "C0"), *b = get(d, fn, "C1"), *power = get(d, fn, "N");
+    if (!numeric(power) || (power->number < 0 && t->domain[0] <= 0) ||
+        t->domain[0] < 0 || ((a || n != 1) && !exact_numbers(d, a, start, n)) ||
+        ((b || n != 1) && !exact_numbers(d, b, end, n))) {
+      return 0;
+    }
+    t->power = power->number;
+    for (int i = 0; i < n; i++) {
+      t->output[i] = (Affine){start[i], end[i] - start[i]};
+    }
+  }
+  palette->tint = t;
+  return 1;
+}
+
+static void tint_color(Color *c, const Tint *t, double sample) {
+  double x = fmin(t->domain[1], fmax(t->domain[0], unit(sample))), v[4];
+  if (t->power != 1) {
+    x = pow(x, t->power);
+  }
+  for (int i = 0; i < t->channels; i++) {
+    v[i] = t->output[i].offset + x * t->output[i].slope;
+    if (t->clipped) {
+      v[i] = fmin(t->range[2 * i + 1], fmax(t->range[2 * i], v[i]));
+    }
+  }
+  if (t->cal) {
+    calibrated_color(c, t->cal, v, t->channels);
+  } else {
+    color(c, v, t->channels);
+  }
+  c->components = 1;
+}
+
 /* Return the number of source components. Indexed samples address a lookup
  * string or decoded stream, which may contain embedded zero bytes. */
 static int color_space(Painter *p, Node *space, Palette *palette, int inline_image) {
@@ -286,6 +455,13 @@ static int color_space(Painter *p, Node *space, Palette *palette, int inline_ima
     return n;
   }
   Node *family = at(d, space, 0);
+  if (named(family, "Separation")) {
+    int channels = separation(d, space, palette);
+    if (!channels) {
+      palette->nonmarking = 1;
+    }
+    return channels;
+  }
   if (!named(family, "Indexed") && !named(family, "I")) {
     return 0;
   }
@@ -312,7 +488,9 @@ static int color_space(Painter *p, Node *space, Palette *palette, int inline_ima
     }
     bytes = data.p;
   }
-  *palette = (Palette){bytes, high, channels, palette->cal};
+  palette->bytes = bytes;
+  palette->high = high;
+  palette->channels = channels;
   return 1;
 }
 
@@ -426,7 +604,7 @@ static void shading(Painter *p, Node *v) {
   }
   Palette space;
   int n = color_space(p, get(d, v, "ColorSpace"), &space, 0);
-  if (!n || n > 3 || space.bytes) {
+  if (!n || n > 3 || space.bytes || space.nonmarking) {
     return;
   }
   numbers(d, get(d, f, "C0"), a, n);
@@ -444,9 +622,13 @@ static void shading(Painter *p, Node *v) {
       int k = n == 1 ? 0 : j;
       c[j] = a[k] + (b[k] - a[k]) * t;
     }
-    if (space.cal) {
+    if (space.tint || space.cal) {
       Color stop = {0};
-      calibrated_color(&stop, space.cal, c, n);
+      if (space.tint) {
+        tint_color(&stop, space.tint, c[0]);
+      } else {
+        calibrated_color(&stop, space.cal, c, n);
+      }
       memcpy(c, stop.rgb, sizeof c);
     }
     cairo_pattern_add_color_stop_rgb(gradient, x, c[0], c[1], c[2]);
@@ -635,7 +817,8 @@ static int channel_tables(const Calibration *cal, const double *range,
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
                   Node *mask, int stencil, int interpolate, Node *soft,
                   Palette palette) {
-  if (stencil && (bits != 1 || n != 1)) {
+  if (palette.nonmarking ||
+      (stencil && (p->s.fill.palette.nonmarking || bits != 1 || n != 1))) {
     return;
   }
   size_t size = image_size(w, h, n, bits);
@@ -665,8 +848,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     }
   }
   int masked = !opacity && numbers(d, mask, bounds, 2 * n);
-  int gray = !palette.cal && !palette.bytes && !matted && n == 1 && bits == 8 &&
-             !masked && range[0] == 0 && range[1] == 1;
+  int gray = !palette.tint && !palette.cal && !palette.bytes && !matted && n == 1 &&
+             bits == 8 && !masked && range[0] == 0 && range[1] == 1;
   if (!opacity && gray && p->s.fill.alpha == 1 &&
       gray_page(p->canvas->cr, data.p, w, h)) {
     return;
@@ -803,6 +986,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       Color c = {0};
       if (palette.bytes) {
         indexed_color(&c, palette, samples[0]);
+      } else if (palette.tint) {
+        tint_color(&c, palette.tint, samples[0]);
       } else if (palette.cal) {
         calibrated_color(&c, palette.cal, samples, n);
       } else {
@@ -1192,16 +1377,22 @@ static void commands(Painter *p, Cursor c) {
       col->components = color_space(p, arg, &col->palette, 0);
       if (col->palette.bytes) {
         indexed_color(col, col->palette, 0);
+      } else if (col->palette.tint) {
+        tint_color(col, col->palette.tint, 1);
       } else {
         memset(col->rgb, 0, sizeof col->rgb);
       }
     } else if (IS("g") || IS("G") || IS("rg") || IS("RG") || IS("k") || IS("K") ||
                IS("sc") || IS("SC") || IS("scn") || IS("SCN")) {
       Color *col = *op >= 'a' ? &s->fill : &s->stroke;
-      int count = (*op == 's' || *op == 'S') ? col->components : n;
+      int count = (*op == 's' || *op == 'S')
+                      ? (col->palette.nonmarking ? 0 : col->components)
+                      : n;
       if (n == count && (n == 1 || n == 3 || n == 4)) {
         if ((*op == 's' || *op == 'S') && col->palette.bytes) {
           indexed_color(col, col->palette, a[0]);
+        } else if ((*op == 's' || *op == 'S') && col->palette.tint) {
+          tint_color(col, col->palette.tint, a[0]);
         } else if ((*op == 's' || *op == 'S') && col->palette.cal) {
           calibrated_color(col, col->palette.cal, a, n);
         } else {

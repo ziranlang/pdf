@@ -35,7 +35,12 @@ and vector colors share the reader's device gray, RGB and CMYK conversion
 and string or stream lookup tables. CalGray and CalRGB use source gamma,
 the PDF XYZ matrix and Bradford adaptation to D65 before sRGB encoding.
 Lab images, indexed palettes and vectors use the same white adaptation after
-CIE lightness and chroma conversion. The C99 reader uses libm for these transforms. Little CMS is used
+CIE lightness and chroma conversion. Separation images and vector marks use device
+or calibrated alternates, Type 2 interpolation and a bounded affine subset
+of Type 4 calculators (`dup`, `exch`, `pop`, `roll`, `add`, `sub`, `mul`).
+`/None` leaves the background untouched. DeviceN, sampled and stitching
+tint functions, general calculator programs and plate overprinting are unsupported.
+The C99 reader uses libm for these transforms. Little CMS is used
 only to regenerate independent reference swatches. Nonzero BlackPoint,
 ICC profiles and rendering-intent mapping are unsupported. Cairo A8 surfaces handle one-bit explicit
 image masks and separate DeviceGray soft masks (1, 2, 4 or 8 bits), preserving
