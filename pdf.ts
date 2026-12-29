@@ -266,7 +266,7 @@ export interface PdfFile {
 }
 
 export interface PdfNavigation {
-  /** Index into the page's annotations, which provide bounds and flags. */
+  /** Annotation index, or -1 for a page's own open and close events. */
   annotation: number;
   action: "Dest" | "GoTo" | "GoToR" | "Named" | "URI";
   /** Index of the action containing this Next entry, or -1 for the primary target. */
@@ -291,6 +291,11 @@ export interface PdfNavigation {
 export interface PdfWidgetAction extends PdfNavigation {
   /** A for activation or the PDF additional action event name. */
   trigger: string;
+}
+
+export interface PdfPageAction extends PdfNavigation {
+  /** Page open/close or Screen activation, pointer and visibility events. */
+  trigger: "O" | "C" | "A" | "E" | "X" | "D" | "U" | "PO" | "PC" | "PV" | "PI";
 }
 
 export interface PdfLink extends PdfNavigation {
@@ -358,6 +363,8 @@ export interface PdfPage {
   widgetsComplete: boolean;
   widgetActions: PdfWidgetAction[];
   widgetActionsComplete: boolean;
+  pageActions: PdfPageAction[];
+  pageActionsComplete: boolean;
   /** Points per default user-space unit. Width and height are rotated sizes in points. */
   userUnit: number;
   rotation: 0 | 90 | 180 | 270;

@@ -98,6 +98,9 @@ typedef struct {
   PdfLink *widget_actions;
   size_t widget_action_count;
   int widget_actions_complete;
+  PdfLink *page_actions;
+  size_t page_action_count;
+  int page_actions_complete;
   PdfLink *links;
   size_t link_count;
   int links_complete;

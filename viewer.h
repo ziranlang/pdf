@@ -563,7 +563,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "widgets"),
                     zx_utf8(r, "widgetsComplete"),
                     zx_utf8(r, "widgetActions"),
-                    zx_utf8(r, "widgetActionsComplete")};
+                    zx_utf8(r, "widgetActionsComplete"),
+                    zx_utf8(r, "pageActions"),
+                    zx_utf8(r, "pageActionsComplete")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -587,7 +589,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       widget_values_zx(r, &page),
                       zx_boolean(page.widgets_complete),
                       link_values(r, page.widget_actions, page.widget_action_count),
-                      zx_boolean(page.widget_actions_complete)};
+                      zx_boolean(page.widget_actions_complete),
+                      link_values(r, page.page_actions, page.page_action_count),
+                      zx_boolean(page.page_actions_complete)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);

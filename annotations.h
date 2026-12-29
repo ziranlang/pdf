@@ -396,6 +396,15 @@ static void read_geometry(Document *d, Node *v, Node *type, PdfAnnotation *a,
 
 static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
                             PdfPage *page, int requested) {
+  LinkReader events = {.d = d,
+                       .catalog = catalog,
+                       .page = page,
+                       .remaining = 1048576,
+                       .items = &page->page_actions,
+                       .length = &page->page_action_count,
+                       .complete = &page->page_actions_complete};
+  page->page_actions_complete = 1;
+  read_event_actions(&events, owner, -1, requested, PageEvents);
   page->widget_actions_complete = 1;
   page->widgets_complete = 1;
   page->links_complete = 1;
@@ -404,22 +413,23 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     return;
   }
   if (list->kind != Array || list->count > 1024) {
-    page->widget_actions_complete = page->widgets_complete = page->links_complete =
-        page->annotations_complete = 0;
+    page->page_actions_complete = page->widget_actions_complete =
+        page->widgets_complete = page->links_complete = page->annotations_complete = 0;
     return;
   }
   page->annotations = calloc(list->count, sizeof *page->annotations);
   if (!page->annotations) {
-    page->widget_actions_complete = page->widgets_complete = page->links_complete =
-        page->annotations_complete = 0;
+    page->page_actions_complete = page->widget_actions_complete =
+        page->widgets_complete = page->links_complete = page->annotations_complete = 0;
     return;
   }
   Node *notes[1024];
   for (Node *it = list->first; it; it = it->next) {
     Node *v = resolve(d, it);
     if (!v || v->kind != Dict) {
-      page->widget_actions_complete = page->widgets_complete = page->links_complete =
-          page->annotations_complete = 0;
+      page->page_actions_complete = page->widget_actions_complete =
+          page->widgets_complete = page->links_complete = page->annotations_complete =
+              0;
       continue;
     }
     Node *type = get(d, v, "Type"), *parent = raw_field(d, v, "P");
@@ -432,14 +442,28 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
   }
   size_t remaining = 1048576, coordinates = 65536;
   FormReader form = {.d = d, .bytes = 1048576, .items = 16384};
-  LinkReader links = {.d = d, .catalog = catalog, .page = page, .remaining = 1048576};
-  LinkReader actions = links;
+  LinkReader links = {.d = d,
+                      .catalog = catalog,
+                      .page = page,
+                      .remaining = 1048576,
+                      .items = &page->links,
+                      .length = &page->link_count,
+                      .complete = &page->links_complete};
+  LinkReader actions = {.d = d,
+                        .catalog = catalog,
+                        .page = page,
+                        .remaining = 1048576,
+                        .items = &page->widget_actions,
+                        .length = &page->widget_action_count,
+                        .complete = &page->widget_actions_complete};
   for (size_t index = 0; index < page->annotation_count; index++) {
     Node *v = notes[index];
     Node *subtype = get(d, v, "Subtype");
     int widget = named(subtype, "Widget");
     if (!widget && named(subtype, "Link")) {
       read_link(&links, v, (int)index, requested);
+    } else if (!widget && named(subtype, "Screen")) {
+      read_event_actions(&events, v, (int)index, requested, ScreenEvents);
     }
     PdfAnnotation *a = &page->annotations[index];
     const char *keys[] = {"Subtype", "Contents",     "NM",        "M",  "T",
@@ -480,7 +504,7 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     if (widget) {
       read_border(d, v, 0, a, &coordinates, &page->annotations_complete);
       append_widget(&form, catalog, v, page, (int)index);
-      read_widget_actions(&actions, v, (int)index, requested);
+      read_event_actions(&actions, v, (int)index, requested, WidgetEvents);
     } else {
       read_geometry(d, v, subtype, a, &coordinates, &page->annotations_complete);
     }

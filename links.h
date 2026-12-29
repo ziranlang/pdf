@@ -13,6 +13,9 @@ typedef struct {
   Document *d;
   Node *catalog, *path[32];
   PdfPage *page;
+  PdfLink **items;
+  size_t *length;
+  int *complete;
   PageOffset *offsets;
   int slots;
   Node *scan_parent, *scan_item;
@@ -41,7 +44,7 @@ static int destination_page(LinkReader *r, Node *target) {
      * Slots hold the first occurrence in this parent. A collision or a
      * different parent never supplies an offset for another child. */
     if (!r->offsets && kids->count >= 16 &&
-        (r->page->annotation_count > 1 || r->page->link_count)) {
+        (r->page->annotation_count > 1 || *r->length)) {
       r->scan_parent = NULL;
       r->slots = d->size < 8192 ? d->size : 8192;
       r->offsets = reserve(d, r->slots * sizeof *r->offsets);
@@ -331,9 +334,8 @@ static int action_target(LinkReader *r, Node *a, PdfLink *link) {
  * the current path: a sibling may legally invoke the same dictionary again. */
 static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
                          unsigned depth) {
-  PdfPage *page = r->page;
-  size_t *length = r->trigger ? &page->widget_action_count : &page->link_count;
-  PdfLink **items = r->trigger ? &page->widget_actions : &page->links;
+  size_t *length = r->length;
+  PdfLink **items = r->items;
   if (depth >= 32 || (*length) >= 1024) {
     return 0;
   }
@@ -393,10 +395,9 @@ static int link_sequence(LinkReader *r, Node *action, Node *dest, int parent,
   return 1;
 }
 
-/* Widget triggers are independent chains. Never execute them or let a
+/* Event triggers are independent chains. Never execute them or let a
  * destination on one trigger change the starting page of another. */
-static void widget_trigger(LinkReader *r, Node *raw, const char *trigger,
-                           int requested) {
+static void read_trigger(LinkReader *r, Node *raw, const char *trigger, int requested) {
   if (!raw || raw->kind == Null) {
     return;
   }
@@ -407,17 +408,21 @@ static void widget_trigger(LinkReader *r, Node *raw, const char *trigger,
   r->current = requested;
   r->trigger = trigger;
   if (!action || !link_sequence(r, action, NULL, -1, 0)) {
-    r->page->widget_actions_complete = 0;
+    *r->complete = 0;
   }
 }
 
-static void read_widget_actions(LinkReader *r, Node *note, int index, int requested) {
-  Node *primary = raw_field(r->d, note, "A"), *raw = raw_field(r->d, note, "AA");
+enum EventSource { PageEvents, ScreenEvents, WidgetEvents };
+
+static void read_event_actions(LinkReader *r, Node *note, int index, int requested,
+                               enum EventSource source) {
+  Node *primary = source == PageEvents ? NULL : raw_field(r->d, note, "A");
+  Node *raw = raw_field(r->d, note, "AA");
   if (!primary && !raw) {
     return;
   }
   r->annotation = index;
-  widget_trigger(r, primary, "A", requested);
+  read_trigger(r, primary, "A", requested);
   if (!raw || raw->kind == Null) {
     return;
   }
@@ -426,13 +431,19 @@ static void read_widget_actions(LinkReader *r, Node *note, int index, int reques
     return;
   }
   if (!events || events->kind != Dict) {
-    r->page->widget_actions_complete = 0;
+    *r->complete = 0;
     return;
   }
-  static const char *const keys[] = {"E",  "X",  "D",  "U",  "Fo",
-                                     "Bl", "PO", "PC", "PV", "PI"};
-  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
-    widget_trigger(r, raw_field(r->d, events, keys[i]), keys[i], requested);
+  static const char *const page[] = {"O", "C", NULL};
+  static const char *const screen[] = {"E",  "X",  "D",  "U", "PO",
+                                       "PC", "PV", "PI", NULL};
+  static const char *const widget[] = {"E",  "X",  "D",  "U",  "Fo", "Bl",
+                                       "PO", "PC", "PV", "PI", NULL};
+  const char *const *keys = source == PageEvents     ? page
+                            : source == ScreenEvents ? screen
+                                                     : widget;
+  for (size_t i = 0; keys[i]; i++) {
+    read_trigger(r, raw_field(r->d, events, keys[i]), keys[i], requested);
   }
 }
 
@@ -452,7 +463,7 @@ static void read_link(LinkReader *r, Node *note, int index, int requested) {
                                      : NULL;
   if (!r->highlight || (dest && action) ||
       !link_sequence(r, resolve(d, action), resolve(d, dest), -1, 0)) {
-    r->page->links_complete = 0;
+    *r->complete = 0;
   }
 }
 #endif

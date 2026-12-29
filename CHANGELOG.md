@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Read widget navigation actions and measure split button captions with explicit font metrics.
+- Read page, Screen and widget navigation actions and measure split button captions with explicit font metrics.
 
 - Read annotation border styles, cloud effects, line endings, leader dimensions and caption placement.
 

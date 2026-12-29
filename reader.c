@@ -48,6 +48,10 @@ void pdf_page_clear(PdfPage *page) {
     clear_link(page->widget_actions + i);
   }
   free(page->widget_actions);
+  for (size_t i = 0; i < page->page_action_count; i++) {
+    clear_link(page->page_actions + i);
+  }
+  free(page->page_actions);
   for (size_t i = 0; i < page->link_count; i++) {
     clear_link(page->links + i);
   }

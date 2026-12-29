@@ -161,6 +161,15 @@ printable ASCII, a fixed positive font size in a simple `Tf` declaration
 explicit widths and vertical metrics in the form resources. Other cases return
 null. The metrics alone do not determine the gap or the split icon rectangle.
 
+`pageActions` lists page open and close events (`O`, `C`) with `annotation`
+set to -1, then Screen annotations in page order. Screen events identify
+activation (`A`), pointer events (`E`, `X`, `D`, `U`) and page events (`PO`,
+`PC`, `PV`, `PI`). Each trigger starts at the requested page and `parent`
+indexes this list. The reader never executes actions or plays media.
+Unsupported actions (including rendition and script actions), invalid targets
+and cycles clear `pageActionsComplete`. Other triggers remain readable.
+The list has independent limits of 1,024 actions, 32 levels and 1 MiB of strings.
+
 `widgetActions` lists navigation actions declared on widget annotations.
 `trigger` identifies activation (`A`) or an additional event (`E`, `X`, `D`,
 `U`, `Fo`, `Bl`, `PO`, `PC`, `PV`, `PI`). Each event starts at the requested
