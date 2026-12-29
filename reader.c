@@ -764,7 +764,7 @@ static int compare_position(const void *a, const void *b) {
 /* Keep every change of slope in the sampled table, even if a sample
  * lies between the regular stops used for nonlinear color conversion. */
 static int gradient_positions(const PdfFunction *fn, const double *domain,
-                              double *points) {
+                              double *points, PdfFunction **tables, int n) {
   int count = 0;
   for (int i = 0; i <= 64; i++) {
     points[count++] = i / 64.;
@@ -782,6 +782,20 @@ static int gradient_positions(const PdfFunction *fn, const double *domain,
   double scale = fn->encode[1] - fn->encode[0];
   if (scale) {
     for (int i = 0; i < fn->size; i++) {
+      /* Inside a flat run only its endpoints matter. Check every channel
+       * so a knot in one table cannot be lost to a plateau in another. */
+      if (tables && i && i + 1 < fn->size) {
+        int j = 0;
+        for (; j < n; j++) {
+          const unsigned char *v = tables[j]->samples + i;
+          if (v[-1] != v[0] || v[0] != v[1]) {
+            break;
+          }
+        }
+        if (j == n) {
+          continue;
+        }
+      }
       double u = (i - fn->encode[0]) / scale;
       double x =
           (fn->domain[0] + u * (fn->domain[1] - fn->domain[0]) - domain[0]) / span;
@@ -923,7 +937,7 @@ static int gradient_interval(Gradient *g, const PdfFunction *fn, double start,
   if (!positions) {
     return 0;
   }
-  int count = gradient_positions(fn, domain, positions);
+  int count = gradient_positions(fn, domain, positions, NULL, 0);
   if (count > g->remaining) {
     return 0;
   }
@@ -935,6 +949,45 @@ static int gradient_interval(Gradient *g, const PdfFunction *fn, double start,
     }
     gradient_stop(g, fn, x == 1 ? end : start + x * (end - start),
                   x == 1 ? b : a + x * (b - a));
+  }
+  return 1;
+}
+
+/* Matching sample grids need one sort and no intermediate stop lists. */
+static int same_grid(PdfFunction **tables, int n) {
+  const PdfFunction *first = tables[0];
+  for (int i = 0; i < n; i++) {
+    const PdfFunction *t = tables[i];
+    if (!t->samples || t->bits != 8 || t->size != first->size ||
+        t->domain[0] != first->domain[0] || t->domain[1] != first->domain[1] ||
+        t->encode[0] != first->encode[0] || t->encode[1] != first->encode[1]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int sampled_components(Gradient *g, PdfFunction **tables, int n,
+                              const double *domain) {
+  int size = tables[0]->size;
+  if (size > 4096) {
+    return 0;
+  }
+  double *points = reserve(g->d, (67 + size) * sizeof(double));
+  if (!points) {
+    return 0;
+  }
+  int count = gradient_positions(tables[0], domain, points, tables, n);
+  for (int i = 0; i < count; i++) {
+    double x = points[i], values[4];
+    if (i && x == points[i - 1]) {
+      continue;
+    }
+    double input = x == 1 ? domain[1] : domain[0] + x * (domain[1] - domain[0]);
+    for (int j = 0; j < n; j++) {
+      evaluate_function(tables[j], input, values + j);
+    }
+    gradient_color(g, x, values, n);
   }
   return 1;
 }
@@ -955,9 +1008,16 @@ static int gradient_functions(Gradient *g, Node *spec, int n, const double *doma
   PdfFunction *functions[4];
   for (int i = 0; i < n; i++) {
     functions[i] = function_node(g->d, at(g->d, spec, i), 1, 0, &remaining);
+    if (!functions[i]) {
+      return 0;
+    }
+  }
+  if (same_grid(functions, n)) {
+    return sampled_components(g, functions, n, domain);
+  }
+  for (int i = 0; i < n; i++) {
     collector.tail = &next[i];
-    if (!functions[i] ||
-        !gradient_interval(&collector, functions[i], 0, 1, domain[0], domain[1]) ||
+    if (!gradient_interval(&collector, functions[i], 0, 1, domain[0], domain[1]) ||
         g->d->error) {
       return 0;
     }
