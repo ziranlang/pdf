@@ -143,6 +143,18 @@ export interface BookLayout {
   previewSize?: number;
 }
 
+export interface PdfBorderDetails {
+  /** PDF style S, B, D, I or U. */
+  style: string;
+  horizontalRadius: number;
+  verticalRadius: number;
+  /** Effective dash and gap lengths in default user space. */
+  dashes: number[];
+  /** S for ordinary borders, C for cloudy borders. */
+  effect: string;
+  intensity: number;
+}
+
 export interface PdfAnnotation {
   subtype: string;
   /** Page coordinates in points, [x1, y1, x2, y2]. */
@@ -154,6 +166,8 @@ export interface PdfAnnotation {
   color: string;
   /** Negative when no border width is available. */
   borderWidth: number;
+  /** Null when no border or applicable border effect was supplied. */
+  borderDetails: PdfBorderDetails | null;
   /** PDF user-space coordinates in file order. Absent arrays are empty. */
   quadPoints: number[];
   line: number[];

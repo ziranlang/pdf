@@ -155,6 +155,14 @@ subject, creation and modification strings, opacity, border width and color.
 Strings default to empty and dates retain their PDF representation. Border width
 is negative when absent. Colors use `#rrggbb` with approximate CMYK conversion.
 
+`borderDetails` is null when no applicable border data is present. It exposes
+horizontal and vertical corner radii, dash lengths, and the PDF style code
+(`S`, `D`, `B`, `I` or `U`). A style dictionary supersedes the legacy border
+array. Dashed styles default to `[3]` when the pattern is omitted. Dash values
+share the page coordinate budget. Square, Circle, FreeText, Polygon and PolyLine
+also expose `effect` (`S` or cloudy `C`) and `intensity` from 0 through 2.
+Malformed data clears `annotationsComplete`. Rendering uses authored appearances.
+
 `quadPoints`, `line`, `vertices` and `callout` preserve x,y pairs in file order
 and default user space. `inkList` keeps each pen stroke separate. `insets` gives
 left, bottom, right and top rectangle differences. Absent arrays are empty.

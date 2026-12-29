@@ -282,6 +282,19 @@ static ZxValue coordinate_values(ZxRuntime *r, const PdfCoordinates *c) {
   return result;
 }
 
+static ZxValue border_values(ZxRuntime *r, const PdfBorderDetails *b) {
+  if (!b) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "style"),          zx_utf8(r, "horizontalRadius"),
+                    zx_utf8(r, "verticalRadius"), zx_utf8(r, "dashes"),
+                    zx_utf8(r, "effect"),         zx_utf8(r, "intensity")};
+  ZxValue values[] = {zx_utf8(r, b->style),          zx_number(b->horizontal_radius),
+                      zx_number(b->vertical_radius), coordinate_values(r, &b->dashes),
+                      zx_utf8(r, b->effect),         zx_number(b->intensity)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
 static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue notes = zx_array(r, NULL, 0);
   ZxValue keys[] = {zx_utf8(r, "subtype"),         zx_utf8(r, "rect"),
@@ -304,7 +317,7 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
                     zx_utf8(r, "endEnding"),       zx_utf8(r, "leaderLength"),
                     zx_utf8(r, "leaderExtension"), zx_utf8(r, "leaderOffset"),
                     zx_utf8(r, "showCaption"),     zx_utf8(r, "captionPosition"),
-                    zx_utf8(r, "captionOffset")};
+                    zx_utf8(r, "captionOffset"),   zx_utf8(r, "borderDetails")};
   for (size_t i = 0; i < page->annotation_count; ++i) {
     const PdfAnnotation *a = &page->annotations[i];
     ZxValue ink = zx_array(r, NULL, 0);
@@ -356,7 +369,8 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
                         zx_array(r,
                                  (ZxValue[]){zx_number(a->caption_offset[0]),
                                              zx_number(a->caption_offset[1])},
-                                 a->caption_position ? 2 : 0)};
+                                 a->caption_position ? 2 : 0),
+                        border_values(r, a->border_details)};
     zx_set(r, notes, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }

@@ -10,6 +10,13 @@ typedef struct {
 } PdfCoordinates;
 
 typedef struct {
+  const char *style, *effect;
+  double horizontal_radius, vertical_radius, intensity;
+  PdfCoordinates dashes;
+} PdfBorderDetails;
+
+typedef struct {
+  PdfBorderDetails *border_details;
   char *subtype;
   PdfCoordinates quad_points, line, vertices, callout, insets;
   PdfCoordinates *ink;

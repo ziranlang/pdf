@@ -147,7 +147,7 @@ static const char *line_ending(Node *value) {
   return NULL;
 }
 
-static Node *line_field(Document *d, Node *v, const char *key, int *complete) {
+static Node *annotation_field(Document *d, Node *v, const char *key, int *complete) {
   Node *raw = raw_field(d, v, key), *value = resolve(d, raw);
   if (raw && !value) {
     *complete = 0;
@@ -155,11 +155,131 @@ static Node *line_field(Document *d, Node *v, const char *key, int *complete) {
   return value && value->kind != Null ? value : NULL;
 }
 
+static int border_dashes(Document *d, Node *array, PdfCoordinates *out,
+                         size_t *remaining) {
+  if (!coordinate_array(d, array, out, 1, 0, 1, remaining)) {
+    return 0;
+  }
+  int positive = 0;
+  for (size_t i = 0; i < out->count; ++i) {
+    if (out->values[i] < 0) {
+      positive = 0;
+      break;
+    }
+    if (out->values[i] > 0) {
+      positive = 1;
+    }
+  }
+  if (!positive) {
+    free(out->values);
+    *out = (PdfCoordinates){0};
+  }
+  return positive;
+}
+
+static void read_border(Document *d, Node *v, int effects, PdfAnnotation *a,
+                        size_t *remaining, int *complete) {
+  /* BS supersedes the entire legacy Border array, including its radii. */
+  Node *bs = annotation_field(d, v, "BS", complete);
+  Node *legacy = bs ? NULL : annotation_field(d, v, "Border", complete);
+  Node *be = effects ? annotation_field(d, v, "BE", complete) : NULL;
+  a->border = -1;
+  if (!bs && !legacy && !be) {
+    return;
+  }
+  PdfBorderDetails *b = a->border_details = calloc(1, sizeof *b);
+  if (!b) {
+    *complete = 0;
+    return;
+  }
+  b->style = b->effect = "S";
+  if (bs) {
+    Node *tag = annotation_field(d, bs, "Type", complete);
+    Node *width = annotation_field(d, bs, "W", complete);
+    Node *style = annotation_field(d, bs, "S", complete);
+    if (bs->kind != Dict || (tag && !named(tag, "Border"))) {
+      *complete = 0;
+    }
+    if (bs->kind == Dict &&
+        (!width || (numeric(width) && isfinite(width->number) && width->number >= 0))) {
+      a->border = num(width, 1);
+    } else {
+      *complete = 0;
+    }
+    if (style) {
+      static const char *const names[] = {"S", "B", "D", "I", "U"};
+      b->style = NULL;
+      for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        if (named(style, names[i])) {
+          b->style = names[i];
+        }
+      }
+      if (!b->style) {
+        b->style = "";
+        *complete = 0;
+      }
+    }
+    if (named(style, "D")) {
+      Node *raw = raw_field(d, bs, "D");
+      Node *dash = resolve(d, raw);
+      if (raw && !dash) {
+        *complete = 0;
+      }
+      Node three = {.kind = Integer, .number = 3};
+      Node standard = {.kind = Array, .first = &three, .count = 1};
+      if (!raw || (dash && dash->kind == Null)) {
+        dash = &standard;
+      }
+      if (!border_dashes(d, dash, &b->dashes, remaining)) {
+        *complete = 0;
+      }
+    }
+  } else if (legacy) {
+    double fields[3];
+    if (legacy->count > 4 || !numbers(d, legacy, fields, 3) || !isfinite(fields[0]) ||
+        !isfinite(fields[1]) || !isfinite(fields[2]) || fields[0] < 0 ||
+        fields[1] < 0 || fields[2] < 0) {
+      *complete = 0;
+    } else {
+      b->horizontal_radius = fields[0];
+      b->vertical_radius = fields[1];
+      a->border = fields[2];
+      if (legacy->count == 4) {
+        Node *dash = at(d, legacy, 3);
+        if (!dash || dash->kind != Array) {
+          *complete = 0;
+        } else if (dash->count) {
+          if (border_dashes(d, dash, &b->dashes, remaining)) {
+            b->style = "D";
+          } else {
+            *complete = 0;
+          }
+        }
+      }
+    }
+  }
+  if (be) {
+    Node *effect = annotation_field(d, be, "S", complete);
+    if (be->kind != Dict || (effect && !named(effect, "C") && !named(effect, "S"))) {
+      *complete = 0;
+    } else if (named(effect, "C")) {
+      b->effect = "C";
+      Node *intensity = annotation_field(d, be, "I", complete);
+      if (intensity && (!numeric(intensity) || !isfinite(intensity->number) ||
+                        intensity->number < 0 || intensity->number > 2)) {
+        *complete = 0;
+      } else {
+        b->intensity = num(intensity, 0);
+      }
+    }
+  }
+}
+
 static void read_endings(Document *d, Node *v, PdfAnnotation *a, int single,
                          int *complete) {
   a->start_ending = "None";
   a->end_ending = single ? NULL : "None";
-  Node *ends = line_field(d, v, "LE", complete);
+  Node *ends = annotation_field(d, v, "LE", complete);
   if (!ends) {
     return;
   }
@@ -177,7 +297,7 @@ static void read_leaders(Document *d, Node *v, PdfAnnotation *a, int *complete) 
   const char *keys[] = {"LL", "LLE", "LLO"};
   double *values[] = {&a->leader_length, &a->leader_extension, &a->leader_offset};
   for (int i = 0; i < 3; i++) {
-    Node *n = line_field(d, v, keys[i], complete);
+    Node *n = annotation_field(d, v, keys[i], complete);
     if (!n) {
       continue;
     }
@@ -187,17 +307,17 @@ static void read_leaders(Document *d, Node *v, PdfAnnotation *a, int *complete) 
       *values[i] = n->number;
     }
   }
-  Node *cap = line_field(d, v, "Cap", complete);
+  Node *cap = annotation_field(d, v, "Cap", complete);
   if (cap && cap->kind != Boolean) {
     *complete = 0;
   }
   a->show_caption = cap && cap->kind == Boolean && cap->number;
-  Node *position = line_field(d, v, "CP", complete);
+  Node *position = annotation_field(d, v, "CP", complete);
   a->caption_position = named(position, "Top") ? "Top" : "Inline";
   if (position && !named(position, "Inline") && !named(position, "Top")) {
     *complete = 0;
   }
-  Node *offset = line_field(d, v, "CO", complete);
+  Node *offset = annotation_field(d, v, "CO", complete);
   double pair[2];
   if (offset) {
     if (offset->count != 2 || !numbers(d, offset, pair, 2) || !isfinite(pair[0]) ||
@@ -216,6 +336,7 @@ static void read_geometry(Document *d, Node *v, PdfAnnotation *a, size_t *remain
   int poly = polygon || named(type, "PolyLine");
   int box = named(type, "Square") || named(type, "Circle");
   int free_text = named(type, "FreeText"), redact = named(type, "Redact");
+  read_border(d, v, box || poly || free_text, a, remaining, complete);
   int quads = redact || named(type, "Link") || named(type, "Highlight") ||
               named(type, "Underline") || named(type, "Squiggly") ||
               named(type, "StrikeOut");
@@ -342,9 +463,6 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     numbers(d, get(d, v, "Rect"), a->rect, 4);
     a->opacity = num(get(d, v, "CA"), 1);
     a->flags = whole(get(d, v, "F"), 0);
-    Node *style = get(d, v, "BS");
-    a->border =
-        style ? num(get(d, style, "W"), 1) : num(at(d, get(d, v, "Border"), 2), -1);
     annotation_color(d, get(d, v, "C"), a->color);
     read_geometry(d, v, a, &coordinates, &page->annotations_complete);
   }
