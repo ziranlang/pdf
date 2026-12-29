@@ -116,17 +116,30 @@ static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
   if (!page->file_count) {
     return files;
   }
-  ZxValue keys[] = {zx_utf8(r, "source"),        zx_utf8(r, "key"),
-                    zx_utf8(r, "filename"),      zx_utf8(r, "unicodeName"),
-                    zx_utf8(r, "description"),   zx_utf8(r, "relationship"),
-                    zx_utf8(r, "fileSystem"),    zx_utf8(r, "mime"),
-                    zx_utf8(r, "created"),       zx_utf8(r, "modified"),
-                    zx_utf8(r, "checksum"),      zx_utf8(r, "annotation"),
-                    zx_utf8(r, "objectNumber"),  zx_utf8(r, "generation"),
-                    zx_utf8(r, "streamNumber"),  zx_utf8(r, "streamGeneration"),
-                    zx_utf8(r, "size"),          zx_utf8(r, "encodedLength"),
-                    zx_utf8(r, "decodedLength"), zx_utf8(r, "volatile"),
-                    zx_utf8(r, "xobjectNumber"), zx_utf8(r, "xobjectGeneration")};
+  ZxValue keys[] = {zx_utf8(r, "source"),
+                    zx_utf8(r, "key"),
+                    zx_utf8(r, "filename"),
+                    zx_utf8(r, "unicodeName"),
+                    zx_utf8(r, "description"),
+                    zx_utf8(r, "relationship"),
+                    zx_utf8(r, "fileSystem"),
+                    zx_utf8(r, "mime"),
+                    zx_utf8(r, "created"),
+                    zx_utf8(r, "modified"),
+                    zx_utf8(r, "checksum"),
+                    zx_utf8(r, "annotation"),
+                    zx_utf8(r, "objectNumber"),
+                    zx_utf8(r, "generation"),
+                    zx_utf8(r, "streamNumber"),
+                    zx_utf8(r, "streamGeneration"),
+                    zx_utf8(r, "size"),
+                    zx_utf8(r, "encodedLength"),
+                    zx_utf8(r, "decodedLength"),
+                    zx_utf8(r, "volatile"),
+                    zx_utf8(r, "xobjectNumber"),
+                    zx_utf8(r, "xobjectGeneration"),
+                    zx_utf8(r, "structureNumber"),
+                    zx_utf8(r, "structureGeneration")};
   for (size_t i = 0; i < page->file_count; ++i) {
     const PdfFile *file = &page->files[i];
     ZxValue values[] = {zx_utf8(r, file->source ? file->source : ""),
@@ -150,7 +163,9 @@ static ZxValue file_values(ZxRuntime *r, const PdfPage *page) {
                         zx_number(file->decoded_length),
                         zx_boolean(file->volatile_file),
                         zx_number(file->xobject_number),
-                        zx_number(file->xobject_generation)};
+                        zx_number(file->xobject_generation),
+                        zx_number(file->structure_number),
+                        zx_number(file->structure_generation)};
     zx_set(r, files, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }

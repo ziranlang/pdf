@@ -2,6 +2,7 @@
 #define ZIRAN_PDF_FILES_H
 #include "annotations.h"
 #include "objects.h"
+#include "number_tree.h"
 
 /* Bound the whole read, including repeated names and cyclic name trees. */
 typedef struct {
@@ -9,7 +10,7 @@ typedef struct {
   PdfPage *page;
   size_t capacity, remaining, input_remaining;
   unsigned nodes, attempts;
-  Node *path[32];
+  Node *path[32], *root, *page_node;
   unsigned char *visited;
 } FileList;
 
@@ -186,6 +187,127 @@ static void named_files(FileList *list, Node *tree, unsigned depth) {
   }
 }
 
+static void structure_files(FileList *list, Node *node) {
+  size_t start = list->page->file_count;
+  associated_files(list, node,
+                   node == list->root ? "structureRoot" : "structureElement", -1);
+  for (size_t i = start; i < list->page->file_count; i++) {
+    list->page->files[i].structure_number = node->id;
+    list->page->files[i].structure_generation = node->gen;
+  }
+}
+
+/* Follow only the chain reached by this page's marked content or object.
+ * Require reciprocal K/P links before publishing any file or replacement. */
+static int structure_chain(FileList *list, Node *element, Node **replacement,
+                           int *owner) {
+  Document *d = list->d;
+  Node *chain[32];
+  int depth = 0;
+  while (element && element != list->root && depth < 32) {
+    if (element->kind != Dict || element->id <= 0 || element->id >= d->size) {
+      return 0;
+    }
+    Node *type = get(d, element, "Type"), *role = get(d, element, "S");
+    if ((type && !named(type, "StructElem")) || !role || role->kind != Name) {
+      return 0;
+    }
+    Node *parent = get(d, element, "P"), *kids = get(d, parent, "K");
+    if (!kids) {
+      return 0;
+    }
+    if (kids->kind == Array) {
+      Node *k = kids->first;
+      for (; k; k = k->next) {
+        if (++d->work > 5000000) {
+          d->error = 1;
+          return 0;
+        }
+        if (k->kind == Reference && k->id == element->id && k->gen == element->gen) {
+          break;
+        }
+      }
+      if (!k) {
+        return 0;
+      }
+    } else if (kids != element) {
+      return 0;
+    }
+    chain[depth++] = element;
+    element = parent;
+  }
+  if (!depth || !element || element != list->root) {
+    return 0;
+  }
+  if (!list->visited) {
+    list->visited = reserve(d, (d->size + 7) / 8);
+  }
+  if (!list->visited) {
+    return 0;
+  }
+  while (depth) {
+    Node *node = chain[--depth];
+    unsigned char *byte = list->visited + node->id / 8;
+    unsigned bit = 1u << (node->id % 8);
+    if (!(*byte & bit)) {
+      *byte |= bit;
+      structure_files(list, node);
+    }
+    if (replacement && !*replacement) {
+      Node *text = get(d, node, "ActualText");
+      if (text && text->kind == String) {
+        *replacement = text;
+        *owner = node->id;
+      }
+    }
+  }
+  return 1;
+}
+
+static Node *structure_parent(FileList *list, Node *node, const char *field) {
+  if (!list->root) {
+    return NULL;
+  }
+  Document *d = list->d;
+  int key = whole(get(d, node, field), -1), start = -1;
+  if (key < 0) {
+    return NULL;
+  }
+  Node *value =
+      number_range(d, get(d, list->root, "ParentTree"), key, -1, 2147483647, &start);
+  return start == key ? value : NULL;
+}
+
+/* StructParent points to one element for an entire object, unlike the
+ * StructParents array used for individual marked-content sequences. */
+static void object_files(FileList *list, Node *object) {
+  Document *d = list->d;
+  if (!list->root || !raw_field(d, object, "StructParent")) {
+    return;
+  }
+  Node *element = structure_parent(list, object, "StructParent");
+  Node *kids = get(d, element, "K");
+  int array = kids && kids->kind == Array;
+  for (Node *it = array ? kids->first : kids; it; it = array ? it->next : NULL) {
+    if (++d->work > 5000000) {
+      d->error = 1;
+      return;
+    }
+    Node *kid = resolve(d, it);
+    if (!named(get(d, kid, "Type"), "OBJR") || get(d, kid, "Obj") != object) {
+      continue;
+    }
+    Node *pg = raw_field(d, kid, "Pg");
+    if ((pg ? resolve(d, pg) : get(d, element, "Pg")) != list->page_node) {
+      continue;
+    }
+    if (structure_chain(list, element, NULL, NULL)) {
+      return;
+    }
+  }
+  list->page->files_complete = 0;
+}
+
 /* A page may paint the same form or image thousands of times. Discover
  * associations once per invoked stream, including forms used as appearances. */
 static void graphics_files(FileList *list, Node *stream) {
@@ -211,6 +333,7 @@ static void graphics_files(FileList *list, Node *stream) {
     list->page->files[i].xobject_number = stream->id;
     list->page->files[i].xobject_generation = stream->gen;
   }
+  object_files(list, stream);
 }
 
 static void pdf_files(FileList *list, Document *d, Node *catalog, Node *owner,
@@ -229,6 +352,17 @@ static void pdf_files(FileList *list, Document *d, Node *catalog, Node *owner,
   }
   associated_files(list, catalog, "document", -1);
   associated_files(list, owner, "page", -1);
+  list->page_node = owner;
+  Node *root = raw_field(d, catalog, "StructTreeRoot");
+  if (root && root->kind != Null) {
+    root = resolve(d, root);
+    if (root && root->kind == Dict && named(get(d, root, "Type"), "StructTreeRoot")) {
+      list->root = root;
+      structure_files(list, root);
+    } else {
+      page->files_complete = 0;
+    }
+  }
   if (notes && notes->kind != Null && (notes->kind != Array || notes->count > 1024)) {
     page->files_complete = 0;
     return;
@@ -245,6 +379,7 @@ static void pdf_files(FileList *list, Document *d, Node *catalog, Node *owner,
         add_file(list, get(d, note, "FS"), "attachment", (int)index, NULL);
       }
       associated_files(list, note, "annotation", (int)index++);
+      object_files(list, note);
     }
   }
 }

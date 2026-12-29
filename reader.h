@@ -23,6 +23,7 @@ typedef struct {
   const char *source;
   int annotation, object_number, generation, stream_number, stream_generation;
   int xobject_number, xobject_generation;
+  int structure_number, structure_generation;
   int size, encoded_length, decoded_length, volatile_file;
   char *key, *filename, *unicode_name, *description, *relationship, *file_system;
   char *mime, *created, *modified, *checksum;

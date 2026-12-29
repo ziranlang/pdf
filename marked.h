@@ -8,18 +8,9 @@ static void index_parents(Painter *p) {
   Canvas *canvas = p->canvas;
   Document *d = canvas->d;
   p->indexed = 1;
-  int key = whole(get(d, p->form ? p->form : canvas->page, "StructParents"), -1);
-  if (key < 0) {
-    return;
-  }
-  Node *root = get(d, canvas->catalog, "StructTreeRoot");
-  if (!root || root->kind != Dict || !named(get(d, root, "Type"), "StructTreeRoot")) {
-    return;
-  }
-  int start = -1;
-  Node *array =
-      number_range(d, get(d, root, "ParentTree"), key, -1, 2147483647, &start);
-  if (!array || start != key || array->kind != Array || !array->count) {
+  Node *array = structure_parent(&canvas->files, p->form ? p->form : canvas->page,
+                                 "StructParents");
+  if (!array || array->kind != Array || !array->count) {
     return;
   }
   p->parents = reserve(d, (size_t)array->count * sizeof *p->parents);
@@ -51,39 +42,44 @@ static int matches_content(Painter *p, Node *kid, Node *page, int mcid) {
 }
 
 static Node *structure_text(Painter *p, int mcid, int *owner) {
-  if (mcid < 0) {
+  FileList *list = &p->canvas->files;
+  if (mcid < 0 || !list->root) {
     return NULL;
   }
   if (!p->indexed) {
     index_parents(p);
   }
   if (mcid >= p->parent_count) {
+    list->page->files_complete = 0;
     return NULL;
   }
   Document *d = p->canvas->d;
   Node *element = resolve(d, p->parents[mcid]);
   if (!element || element->kind != Dict || element->id <= 0 || element->id >= d->size) {
-    return NULL;
-  }
-  Node *actual = get(d, element, "ActualText"), *type = get(d, element, "Type");
-  if (!actual || actual->kind != String || (type && !named(type, "StructElem"))) {
+    list->page->files_complete = 0;
     return NULL;
   }
   Node *page = get(d, element, "Pg"), *kids = get(d, element, "K");
   if (!kids) {
+    list->page->files_complete = 0;
     return NULL;
   }
   int array = kids->kind == Array;
   for (Node *k = array ? kids->first : kids; k; k = array ? k->next : NULL) {
     if (++d->work > 5000000) {
       d->error = 1;
+      list->page->files_complete = 0;
       return NULL;
     }
     if (matches_content(p, resolve(d, k), page, mcid)) {
-      *owner = element->id;
+      Node *actual = NULL;
+      if (!structure_chain(list, element, &actual, owner)) {
+        list->page->files_complete = 0;
+      }
       return actual;
     }
   }
+  list->page->files_complete = 0;
   return NULL;
 }
 
@@ -107,13 +103,19 @@ static void begin_marked(Painter *p, Node *tag, Node *property) {
     p->hidden = !visible(canvas, property);
     return;
   }
-  if (p->replacement || canvas->masking || !property || property->kind != Dict) {
+  if (canvas->masking || !property || property->kind != Dict) {
     return;
   }
   int owner = 0;
+  Node *linked = structure_text(p, whole(get(d, property, "MCID"), -1), &owner);
+  if (p->replacement) {
+    return;
+  }
   Node *actual = get(d, property, "ActualText");
-  if (!actual) {
-    actual = structure_text(p, whole(get(d, property, "MCID"), -1), &owner);
+  if (actual) {
+    owner = 0;
+  } else {
+    actual = linked;
   }
   if (!actual || actual->kind != String) {
     return;

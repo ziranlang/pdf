@@ -74,11 +74,12 @@ extracted page text. Interactive layer switching is outside this reader.
 Text extraction honors `ActualText` in inline or named marked-content
 properties. For tagged content, the reader uses the page or form's
 `StructParents` key and local marked-content ID to locate a direct structure
-parent and verify its page and stream references. A matching element's
-replacement appears once per page. An explicit marked-content replacement
-wins over the structure lookup and covers nested forms and tags. Glyphs and
+parent and verify its page and stream references. The reader checks reciprocal
+parent and child links up to the structure root. The outermost matching
+ancestor or element supplies its replacement once per page. An explicit
+marked-content replacement wins over the structure lookup and covers nested forms and tags. Glyphs and
 advances are unchanged. This preserves content order and does not reconstruct
-logical reading order or apply replacements from more distant ancestors.
+logical reading order.
 
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
@@ -144,14 +145,19 @@ returns an empty string with `labelComplete` false.
 ### File metadata
 
 `files` contains one record per association, in embedded-file name tree,
-document, page, annotation and graphics invocation order. A file can have several associations.
+document, page and structure-root order, followed by annotations and invoked
+content. A file can have several associations.
 `source` distinguishes `nameTree`, `document`, `page`, `attachment`,
-`annotation` and `xobject`. Each invoked form, appearance, image or image mask
-contributes its associations once per page. `xobjectNumber` and
+`annotation`, `xobject`, `structureRoot` and `structureElement`. Each invoked
+form, appearance, image or image mask contributes its associations once per page. `xobjectNumber` and
 `xobjectGeneration` identify the owning stream and are zero for other sources.
-Unused resources and hidden invocations contribute no associations. `annotation` is the zero-based annotation index or -1. File
-specification and stream object numbers retain their generations. The reader
-reports both filename entries, the description, relationship, file system,
+`structureNumber` and `structureGeneration` identify the owning structure
+object. Root associations apply to every page. Elements and their ancestors
+contribute once when reached through marked content or a matching annotation
+or graphics object reference. Unused resources and hidden invocations
+contribute no associations. `annotation` is the zero-based annotation index
+or -1. File specification and stream object numbers retain their generations.
+The reader reports both filename entries, the description, relationship, file system,
 volatility, MIME type, creation and modification dates, and the declared
 checksum in hex. It reports the encoded byte count separately from the size
 and decoded length declarations. Missing lengths use -1.
@@ -161,7 +167,8 @@ page never fetches a URL, opens an attachment or verifies a checksum.
 `filesComplete` reports discovery errors, including cyclic trees, unresolved
 file references and inconsistent stream links. Traversal is limited to 32
 levels, 4,096 tree nodes, 1,024 associations and 1 MiB of returned strings.
-It covers the sources above and excludes associations on structure elements.
+Structure discovery follows at most 32 ancestors per content item. It does
+not enumerate unreferenced elements.
 
 ### Inspect structured objects
 

@@ -150,7 +150,7 @@ typedef struct {
   size_t used, capacity;
   int depth, masking;
   FileList files;
-  Node *catalog, *page;
+  Node *page;
   unsigned char *replaced;
   Node *mask_forms[12];
   SoftMask *masks;
@@ -2982,8 +2982,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   }
   cairo_translate(cr, -box[0], -box[1]);
   cairo_set_line_width(cr, 1);
-  Canvas canvas = {
-      .d = d, .cr = cr, .view = view, .catalog = catalog, .page = info.page};
+  Canvas canvas = {.d = d, .cr = cr, .view = view, .page = info.page};
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, info.page, notes, page);
   pdf_files(&canvas.files, d, catalog, info.page, notes, page);
