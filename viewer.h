@@ -578,17 +578,41 @@ static ZxValue metadata_values(ZxRuntime *r, const PdfMetadata *m) {
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
 
+static ZxValue coordinate_values(ZxRuntime *r, const PdfCoordinates *c);
+
+static ZxValue guide_values(ZxRuntime *r, const PdfPresentation *p) {
+  ZxValue result = zx_array(r, NULL, 0);
+  if (!p->guide_count) {
+    return result;
+  }
+  ZxValue keys[] = {zx_utf8(r, "box"), zx_utf8(r, "rect"), zx_utf8(r, "color"),
+                    zx_utf8(r, "width"), zx_utf8(r, "dashes")};
+  for (size_t i = 0; i < p->guide_count; i++) {
+    const PdfBoxGuide *g = p->guides + i;
+    ZxValue values[] = {zx_utf8(r, g->box), box_values(r, g->rect),
+                        zx_utf8(r, g->color), zx_number(g->width),
+                        coordinate_values(r, &g->dashes)};
+    zx_set(r, result, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return result;
+}
+
 static ZxValue presentation_values(ZxRuntime *r, const PdfPresentation *p) {
-  ZxValue keys[] = {zx_utf8(r, "layout"),       zx_utf8(r, "mode"),
-                    zx_utf8(r, "windowMode"),   zx_utf8(r, "rightToLeft"),
-                    zx_utf8(r, "side"),         zx_utf8(r, "facingPage"),
-                    zx_utf8(r, "hideToolbar"),  zx_utf8(r, "hideMenubar"),
-                    zx_utf8(r, "hideWindowUI"), zx_utf8(r, "fitWindow"),
-                    zx_utf8(r, "centerWindow"), zx_utf8(r, "displayDocTitle"),
-                    zx_utf8(r, "windowTitle"),  zx_utf8(r, "viewArea"),
-                    zx_utf8(r, "viewClip"),     zx_utf8(r, "printArea"),
-                    zx_utf8(r, "printClip"),    zx_utf8(r, "advanceAfter"),
-                    zx_utf8(r, "transition"),   zx_utf8(r, "complete")};
+  ZxValue keys[] = {zx_utf8(r, "layout"),        zx_utf8(r, "mode"),
+                    zx_utf8(r, "windowMode"),    zx_utf8(r, "rightToLeft"),
+                    zx_utf8(r, "side"),          zx_utf8(r, "facingPage"),
+                    zx_utf8(r, "hideToolbar"),   zx_utf8(r, "hideMenubar"),
+                    zx_utf8(r, "hideWindowUI"),  zx_utf8(r, "fitWindow"),
+                    zx_utf8(r, "centerWindow"),  zx_utf8(r, "displayDocTitle"),
+                    zx_utf8(r, "windowTitle"),   zx_utf8(r, "viewArea"),
+                    zx_utf8(r, "viewClip"),      zx_utf8(r, "printArea"),
+                    zx_utf8(r, "printClip"),     zx_utf8(r, "boxGuides"),
+                    zx_utf8(r, "printScaling"),  zx_utf8(r, "enforcePrintScaling"),
+                    zx_utf8(r, "duplex"),        zx_utf8(r, "pickTrayByPDFSize"),
+                    zx_utf8(r, "numCopies"),     zx_utf8(r, "printPageRange"),
+                    zx_utf8(r, "printSelected"), zx_utf8(r, "advanceAfter"),
+                    zx_utf8(r, "transition"),    zx_utf8(r, "complete")};
   ZxValue values[] = {zx_utf8(r, p->layout),
                       zx_utf8(r, p->mode),
                       zx_utf8(r, p->window_mode),
@@ -606,6 +630,14 @@ static ZxValue presentation_values(ZxRuntime *r, const PdfPresentation *p) {
                       box_values(r, p->view_clip),
                       box_values(r, p->print_area),
                       box_values(r, p->print_clip),
+                      guide_values(r, p),
+                      zx_utf8(r, p->print_scaling),
+                      zx_boolean(p->enforce_scaling),
+                      p->duplex ? zx_utf8(r, p->duplex) : zx_null(),
+                      zx_boolean(p->pick_tray),
+                      p->copies ? zx_number(p->copies) : zx_null(),
+                      coordinate_values(r, &p->print_ranges),
+                      p->print_selected < 0 ? zx_null() : zx_boolean(p->print_selected),
                       p->advance_after < 0 ? zx_null() : zx_number(p->advance_after),
                       transition_values(r, &p->transition),
                       zx_boolean(p->complete)};

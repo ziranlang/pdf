@@ -29,6 +29,11 @@ static void clear_viewport(PdfViewport *v) {
 }
 
 void pdf_page_clear(PdfPage *page) {
+  free(page->presentation.print_ranges.values);
+  for (size_t i = 0; i < page->presentation.guide_count; i++) {
+    free(page->presentation.guides[i].dashes.values);
+  }
+  free(page->presentation.guides);
   for (size_t i = 0; i < page->viewport_count; i++) {
     clear_viewport(page->viewports + i);
   }
@@ -572,6 +577,169 @@ static void page_transition(Document *d, Node *leaf, PdfPresentation *p) {
   }
 }
 
+/* Validate all pairs before publishing a page selection. Print page numbers
+ * start at one and include both ends, independent of page labels. */
+static int print_ranges(Document *d, Node *a, PdfPresentation *p, int count,
+                        int number) {
+  if (a->kind != Array || !a->count || a->count > 4096 || a->count % 2) {
+    return 0;
+  }
+  double *ranges = malloc(a->count * sizeof *ranges);
+  if (!ranges) {
+    return 0;
+  }
+  int previous = 0, selected = 0, i = 0;
+  for (Node *it = a->first; it; it = it->next) {
+    int n = whole(resolve(d, it), 0);
+    if (n < 1 || n < previous || n > count) {
+      free(ranges);
+      return 0;
+    }
+    if (i % 2 && previous <= number && number <= n) {
+      selected = 1;
+    }
+    ranges[i++] = previous = n;
+  }
+  p->print_ranges = (PdfCoordinates){ranges, (size_t)i};
+  p->print_selected = selected;
+  return 1;
+}
+
+static void print_preferences(Document *d, Node *prefs, PdfPage *page, int requested) {
+  PdfPresentation *p = &page->presentation;
+  p->print_selected = -1;
+  p->print_scaling = "AppDefault";
+  if (!prefs) {
+    return;
+  }
+  static const char *const scaling[] = {"AppDefault", "None", NULL};
+  p->print_scaling = scaling[presentation_choice(d, prefs, "PrintScaling", scaling, p)];
+  Node *duplex = presentation_field(d, prefs, "Duplex", p);
+  if (duplex) {
+    const char *options[] = {"Simplex", "DuplexFlipShortEdge", "DuplexFlipLongEdge"};
+    for (int i = 0; i < 3; i++) {
+      if (named(duplex, options[i])) {
+        p->duplex = options[i];
+      }
+    }
+    if (!p->duplex) {
+      p->complete = 0;
+    }
+  }
+  Node *copies = presentation_field(d, prefs, "NumCopies", p);
+  if (copies) {
+    p->copies = whole(copies, 0);
+    if (p->copies < 1) {
+      p->copies = 0;
+      p->complete = 0;
+    }
+  }
+  Node *ranges = presentation_field(d, prefs, "PrintPageRange", p);
+  if (ranges && !print_ranges(d, ranges, p, page->count, requested + 1)) {
+    p->complete = 0;
+  }
+  Node *enforce = presentation_field(d, prefs, "Enforce", p);
+  if (enforce) {
+    if (enforce->kind != Array || enforce->count > 64) {
+      p->complete = 0;
+      return;
+    }
+    for (Node *it = enforce->first; it; it = it->next) {
+      if (named(resolve(d, it), "PrintScaling") && !strcmp(p->print_scaling, "None")) {
+        p->enforce_scaling = 1;
+      } else {
+        p->complete = 0;
+      }
+    }
+  }
+}
+
+static int box_style(Document *d, Node *style, PdfBoxGuide *g) {
+  if (style->kind != Dict) {
+    return 0;
+  }
+  int ok = 1;
+  Node *c = optional_field(d, style, "C", &ok), *w = optional_field(d, style, "W", &ok),
+       *s = optional_field(d, style, "S", &ok);
+  g->width = w ? num(w, -1) : 1;
+  if (!ok || g->width < 0 || (s && !named(s, "S") && !named(s, "D"))) {
+    return 0;
+  }
+  if (c) {
+    double rgb[3];
+    if (c->count != 3 || !numbers(d, c, rgb, 3)) {
+      return 0;
+    }
+    for (int i = 0; i < 3; i++) {
+      if (rgb[i] < 0 || rgb[i] > 1) {
+        return 0;
+      }
+    }
+    annotation_color(d, c, g->color);
+  } else {
+    strcpy(g->color, "#000000");
+  }
+  if (!named(s, "D")) {
+    return 1;
+  }
+  Node *dash = optional_field(d, style, "D", &ok);
+  if (!ok) {
+    return 0;
+  }
+  if (!dash) {
+    g->dashes.values = malloc(sizeof(double));
+    if (!g->dashes.values) {
+      return 0;
+    }
+    g->dashes.values[0] = 3;
+    g->dashes.count = 1;
+    return 1;
+  }
+  size_t remaining = 256;
+  if (!coordinate_array(d, dash, &g->dashes, 1, 256, 1, &remaining)) {
+    return 0;
+  }
+  int positive = 0;
+  for (size_t i = 0; i < g->dashes.count; i++) {
+    if (g->dashes.values[i] < 0) {
+      return 0;
+    }
+    if (g->dashes.values[i] > 0) {
+      positive = 1;
+    }
+  }
+  return positive;
+}
+
+static void box_guides(Document *d, Node *leaf, PdfPage *page) {
+  PdfPresentation *p = &page->presentation;
+  Node *info = presentation_field(d, leaf, "BoxColorInfo", p);
+  if (!info) {
+    return;
+  }
+  if (info->kind != Dict || !(p->guides = calloc(4, sizeof *p->guides))) {
+    p->complete = 0;
+    return;
+  }
+  const char *keys[] = {"CropBox", "BleedBox", "TrimBox", "ArtBox"};
+  const double *rects[] = {page->crop_box, page->bleed_box, page->trim_box,
+                           page->art_box};
+  for (int i = 0; i < 4; i++) {
+    Node *style = presentation_field(d, info, keys[i], p);
+    if (!style) {
+      continue;
+    }
+    PdfBoxGuide g = {.box = keys[i]};
+    if (!box_style(d, style, &g)) {
+      free(g.dashes.values);
+      p->complete = 0;
+      continue;
+    }
+    memcpy(g.rect, rects[i], sizeof g.rect);
+    p->guides[p->guide_count++] = g;
+  }
+}
+
 /* Resolve a spread for this page without changing the requested raster. Odd
  * (one-based) pages occupy the declared side. Binding determines its neighbor. */
 static void pdf_presentation(Document *d, Node *catalog, PdfPage *page, int requested) {
@@ -589,6 +757,7 @@ static void pdf_presentation(Document *d, Node *catalog, PdfPage *page, int requ
     p->complete = 0;
     prefs = NULL;
   }
+  print_preferences(d, prefs, page, requested);
   int layout = presentation_choice(d, catalog, "PageLayout", layouts, p);
   p->layout = layouts[layout];
   p->mode = modes[presentation_choice(d, catalog, "PageMode", modes, p)];
@@ -625,10 +794,12 @@ static void pdf_presentation(Document *d, Node *catalog, PdfPage *page, int requ
   if (!prefs) {
     return;
   }
-  const char *flags[] = {"HideToolbar", "HideMenubar",  "HideWindowUI",
-                         "FitWindow",   "CenterWindow", "DisplayDocTitle"};
+  const char *flags[] = {"HideToolbar",      "HideMenubar",  "HideWindowUI",
+                         "FitWindow",        "CenterWindow", "DisplayDocTitle",
+                         "PickTrayByPDFSize"};
   int *results[] = {&p->hide_toolbar, &p->hide_menubar,  &p->hide_window_ui,
-                    &p->fit_window,   &p->center_window, &p->display_doc_title};
+                    &p->fit_window,   &p->center_window, &p->display_doc_title,
+                    &p->pick_tray};
   for (size_t i = 0; i < sizeof flags / sizeof *flags; i++) {
     Node *flag = presentation_field(d, prefs, flags[i], p);
     if (flag && flag->kind != Boolean) {
@@ -3783,6 +3954,7 @@ static int render_page(Document *d, int index, int edge, const PdfView *view,
   Node *notes = get(d, info.page, "Annots");
   pdf_annotations(d, catalog, info.page, notes, page, requested);
   pdf_presentation(d, catalog, page, requested);
+  box_guides(d, info.page, page);
   page_transition(d, info.page, &page->presentation);
   page_viewports(d, info.page, page);
   page_metadata(d, catalog, info.page, page);

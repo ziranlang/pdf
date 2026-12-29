@@ -177,9 +177,10 @@ static Node *destination_name(LinkReader *r, Node *tree, Node *key) {
         while (cache && cache->names != names) {
           cache = cache->next;
         }
-        /* Sample large leaves. The binary search narrows each lookup to
+        /* Sample leaves over 256 pairs so sixteen 1024-entry leaves fit.
+         * The binary search narrows each lookup to
          * at most four previously validated keys between checkpoints. */
-        int stride = names->count > 2048 ? 4 : 1;
+        int stride = names->count > 512 ? 4 : 1;
         int pairs = (names->count / 2 + stride - 1) / stride;
         if (!cache && r->cached_pairs + pairs <= 4096) {
           cache = reserve(d, sizeof *cache + pairs * sizeof *cache->pairs);

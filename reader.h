@@ -126,6 +126,18 @@ typedef struct {
 } PdfTransition;
 
 typedef struct {
+  const char *box;
+  double rect[4], width;
+  char color[8];
+  PdfCoordinates dashes;
+} PdfBoxGuide;
+
+typedef struct {
+  const char *print_scaling, *duplex;
+  int copies, pick_tray, enforce_scaling, print_selected;
+  PdfCoordinates print_ranges;
+  PdfBoxGuide *guides;
+  size_t guide_count;
   double advance_after;
   PdfTransition transition;
   const char *layout, *mode, *window_mode, *side;

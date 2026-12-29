@@ -432,8 +432,26 @@ export interface PdfTransition {
   opaque: boolean;
 }
 
+export interface PdfBoxGuide {
+  box: "CropBox" | "BleedBox" | "TrimBox" | "ArtBox";
+  rect: number[];
+  color: string;
+  width: number;
+  /** An empty pattern denotes a solid line. */
+  dashes: number[];
+}
+
 /** Passive document preferences resolved for the requested page. */
 export interface PdfPresentation {
+  boxGuides: PdfBoxGuide[];
+  printScaling: "AppDefault" | "None";
+  enforcePrintScaling: boolean;
+  duplex: "Simplex" | "DuplexFlipLongEdge" | "DuplexFlipShortEdge" | null;
+  pickTrayByPDFSize: boolean;
+  numCopies: number | null;
+  /** Inclusive one-based pairs. An empty list leaves selection to the viewer. */
+  printPageRange: number[];
+  printSelected: boolean | null;
   /** Seconds before advancing, or null for manual navigation. */
   advanceAfter: number | null;
   transition: PdfTransition | null;

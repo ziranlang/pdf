@@ -282,6 +282,19 @@ uses `NonFullScreenPageMode` when the document opens in full screen.
 The view and print rectangles use the selected page boxes and default to
 `CropBox`. Invalid preferences set `presentation.complete` to false.
 
+`presentation.printPageRange` retains up to 2,048 inclusive one-based pairs.
+`printSelected` is true or false for the requested page and null when selection
+is unspecified or invalid. A malformed range invalidates the whole selection.
+`numCopies` and `duplex` are null when unspecified. The reader reports scaling,
+whether the document enforces no scaling, and tray selection by page size.
+These preferences never start a print job.
+
+`presentation.boxGuides` pairs each declared crop, bleed, trim or art guide
+with its resolved rectangle, RGB color, line width and dash pattern. Solid
+lines have an empty pattern. Dashed lines default to `[3]` and support up to
+256 elements. Invalid guides mark the presentation incomplete and leave valid
+neighbors available. The page raster does not include guide strokes.
+
 `presentation.advanceAfter` gives the page dwell time in seconds. Zero
 means immediate advance and null means manual navigation. `transition`
 describes the effect on entry, or is null when absent. The effect duration
