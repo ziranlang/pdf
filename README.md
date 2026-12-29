@@ -252,10 +252,18 @@ height in the first declared units. Y uses X when omitted. Multiply height by
 and slope retains its ordered conversion factors and number formatting. Later
 units convert from the preceding unit. These values do not alter page pixels.
 
-`viewportsComplete` is false for invalid entries, unsupported scales including
-geospatial measurements, or limits exceeded. Valid neighbors remain available.
-The reader accepts up to 256 viewports, 16 units per list, 1,024 formats and
-1 MiB of encoded viewport text per page.
+For a map, `geospatial` contains source and optional display coordinate systems,
+preferred units, and the declared boundary polygon in page space. Each pair in
+`pagePoints` maps to the same position in `groundPoints`. Geographic values are
+latitude then longitude. Projected values are easting then northing. A projected
+matrix takes priority over declared ground coordinates and uses local points
+at zero elevation. The reader preserves EPSG codes and ASCII WKT descriptions.
+It does not reproject points into the display system or interpret WKT.
+
+`viewportsComplete` is false for invalid entries, unsupported scales or limits
+exceeded. Valid neighbors remain available. The reader accepts up to 256
+viewports, 16 units per list, 1,024 formats, 65,536 geospatial numbers and
+1 MiB of encoded viewport text per page. Point arrays allow 4,096 pairs each.
 
 ### Document properties
 

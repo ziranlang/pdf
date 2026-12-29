@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read map boundaries, geographic control points and projected coordinates in PDF viewports.
 - Read print settings and page guides, and resolve links across more destination lists.
 - Read calibrated drawing viewports and units, and speed up links in very large destination lists.
 - Read PDF portfolio folders, colors, layout, columns and sort preferences. Speed up wide tables and large destination trees.

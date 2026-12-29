@@ -15,6 +15,15 @@ static void clear_article(PdfArticle *article) {
 static void clear_viewport(PdfViewport *v) {
   free(v->name);
   free(v->ratio);
+  if (v->geo) {
+    free(v->geo->source.wkt);
+    free(v->geo->display.wkt);
+    free(v->geo->bounds.values);
+    free(v->geo->page_points.values);
+    free(v->geo->ground_points.values);
+    free(v->geo->matrix.values);
+    free(v->geo);
+  }
   for (int i = 0; i < 6; i++) {
     for (size_t j = 0; j < v->counts[i]; j++) {
       PdfNumberFormat *f = v->formats[i] + j;
@@ -291,7 +300,7 @@ static char *metadata_text(Node *v, size_t *remaining, int *complete) {
 }
 
 typedef struct {
-  size_t bytes, formats;
+  size_t bytes, formats, coordinates;
 } MeasureBudget;
 
 static int measure_type(Document *d, Node *obj, const char *type) {
@@ -337,6 +346,120 @@ static int number_format(Document *d, Node *obj, PdfNumberFormat *f,
   return ok;
 }
 
+static int coordinate_system(Document *d, Node *dict, PdfCoordinateSystem *out,
+                             MeasureBudget *budget) {
+  if (!dict || dict->kind != Dict) {
+    return 0;
+  }
+  Node *type = get(d, dict, "Type");
+  out->type = named(type, "GEOGCS")   ? "GEOGCS"
+              : named(type, "PROJCS") ? "PROJCS"
+                                      : NULL;
+  if (!out->type) {
+    return 0;
+  }
+  int ok = 1;
+  Node *code = optional_field(d, dict, "EPSG", &ok),
+       *wkt = optional_field(d, dict, "WKT", &ok);
+  if (!ok || (!code && !wkt)) {
+    return 0;
+  }
+  if (code && (out->epsg = whole(code, 0)) <= 0) {
+    return 0;
+  }
+  if (wkt) {
+    if (wkt->kind != String || !wkt->len || wkt->len > budget->bytes) {
+      return 0;
+    }
+    budget->bytes -= wkt->len;
+    for (size_t i = 0; i < wkt->len; i++) {
+      if (!wkt->str[i] || (unsigned char)wkt->str[i] > 127) {
+        return 0;
+      }
+    }
+    out->wkt = copy_bytes(wkt->str, wkt->len);
+    if (!out->wkt) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int geo_units(Document *d, Node *a, PdfGeospatial *g) {
+  static const char *const units[] = {"M",  "KM",   "FT",  "USFT", "MI",
+                                      "NM", "SQM",  "HA",  "SQKM", "SQFT",
+                                      "A",  "SQMI", "DEG", "GRD"};
+  if (a->kind != Array || a->count != 3) {
+    return 0;
+  }
+  for (int i = 0; i < 3; i++) {
+    Node *v = at(d, a, i);
+    for (size_t j = 0; j < sizeof units / sizeof *units; j++) {
+      if (named(v, units[j])) {
+        g->units[i] = units[j];
+        break;
+      }
+    }
+    if (!g->units[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* Map the unit square to the viewport in default user space. Projected
+ * matrices operate on the original local coordinates with z = 0. */
+static int map_local_points(PdfViewport *v, PdfCoordinates *points, int control) {
+  PdfGeospatial *g = v->geo;
+  const double *m = g->matrix.values;
+  for (size_t i = 0; i < points->count; i += 2) {
+    double x = points->values[i], y = points->values[i + 1];
+    if (x < 0 || x > 1 || y < 0 || y > 1) {
+      return 0;
+    }
+    if (control && m) {
+      g->ground_points.values[i] = x * m[0] + y * m[3] + m[9];
+      g->ground_points.values[i + 1] = x * m[1] + y * m[4] + m[10];
+    }
+    points->values[i] = v->box[0] + x * (v->box[2] - v->box[0]);
+    points->values[i + 1] = v->box[1] + y * (v->box[3] - v->box[1]);
+  }
+  return 1;
+}
+
+static int geospatial_measure(Document *d, Node *m, PdfViewport *v,
+                              MeasureBudget *budget) {
+  PdfGeospatial *g = v->geo = calloc(1, sizeof *g);
+  if (!g || !coordinate_system(d, get(d, m, "GCS"), &g->source, budget)) {
+    return 0;
+  }
+  int ok = 1;
+  Node *display = optional_field(d, m, "DCS", &ok),
+       *units = optional_field(d, m, "PDU", &ok),
+       *bounds = optional_field(d, m, "Bounds", &ok);
+  if (!ok || (display && !coordinate_system(d, display, &g->display, budget)) ||
+      (units && !geo_units(d, units, g))) {
+    return 0;
+  }
+  size_t *left = &budget->coordinates;
+  if (!coordinate_array(d, get(d, m, "LPTS"), &g->page_points, 2, 8192, 2, left) ||
+      !coordinate_array(d, get(d, m, "GPTS"), &g->ground_points, 2, 8192, 2, left) ||
+      g->page_points.count != g->ground_points.count) {
+    return 0;
+  }
+  if (!strcmp(g->source.type, "PROJCS")) {
+    Node *matrix = optional_field(d, m, "PCSM", &ok);
+    if (!ok || (matrix && !coordinate_array(d, matrix, &g->matrix, 12, 12, 1, left))) {
+      return 0;
+    }
+  }
+  if (bounds && (!coordinate_array(d, bounds, &g->bounds, 6, 8192, 2, left) ||
+                 !map_local_points(v, &g->bounds, 0))) {
+    return 0;
+  }
+  return map_local_points(v, &g->page_points, 1);
+}
+
 static int read_viewport(Document *d, Node *obj, PdfViewport *v,
                          MeasureBudget *budget) {
   if (!measure_type(d, obj, "Viewport") ||
@@ -352,11 +475,14 @@ static int read_viewport(Document *d, Node *obj, PdfViewport *v,
   if (!measure_type(d, m, "Measure")) {
     return 0;
   }
-  Node *sub = optional_field(d, m, "Subtype", &ok),
-       *origin = optional_field(d, m, "O", &ok);
+  Node *sub = optional_field(d, m, "Subtype", &ok);
+  if (named(sub, "GEO")) {
+    return ok && geospatial_measure(d, m, v, budget);
+  }
   if (sub && !named(sub, "RL")) {
     return 0;
   }
+  Node *origin = optional_field(d, m, "O", &ok);
   memcpy(v->origin, v->box, sizeof v->origin);
   if (origin && (origin->count != 2 || !numbers(d, origin, v->origin, 2))) {
     return 0;
@@ -406,7 +532,7 @@ static void page_viewports(Document *d, Node *leaf, PdfPage *page) {
     page->viewports_complete = 0;
     return;
   }
-  MeasureBudget budget = {1048576, 1024};
+  MeasureBudget budget = {1048576, 1024, 65536};
   for (Node *it = a->first; it; it = it->next) {
     PdfViewport v = {0};
     if (read_viewport(d, resolve(d, it), &v, &budget)) {

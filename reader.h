@@ -197,6 +197,19 @@ typedef struct {
 } PdfNumberFormat;
 
 typedef struct {
+  const char *type;
+  int epsg;
+  char *wkt;
+} PdfCoordinateSystem;
+
+typedef struct {
+  PdfCoordinateSystem source, display;
+  const char *units[3];
+  PdfCoordinates bounds, page_points, ground_points, matrix;
+} PdfGeospatial;
+
+typedef struct {
+  PdfGeospatial *geo;
   char *name, *ratio;
   double box[4], origin[2], width, height, y_to_x;
   /* X, Y, distance, area, angle and slope. Absent Y borrows X on read. */

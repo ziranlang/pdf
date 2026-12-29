@@ -534,17 +534,53 @@ static ZxValue measure_values(ZxRuntime *r, const PdfViewport *v) {
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
 
+static ZxValue coordinate_values(ZxRuntime *r, const PdfCoordinates *c);
+
+static ZxValue system_values(ZxRuntime *r, const PdfCoordinateSystem *s) {
+  if (!s->type) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "type"), zx_utf8(r, "epsg"), zx_utf8(r, "wkt")};
+  ZxValue values[] = {zx_utf8(r, s->type), s->epsg ? zx_number(s->epsg) : zx_null(),
+                      s->wkt ? zx_utf8(r, s->wkt) : zx_null()};
+  return zx_object(r, keys, values, 3);
+}
+
+static ZxValue geospatial_values(ZxRuntime *r, const PdfGeospatial *g) {
+  if (!g) {
+    return zx_null();
+  }
+  ZxValue keys[] = {zx_utf8(r, "source"),     zx_utf8(r, "display"),
+                    zx_utf8(r, "units"),      zx_utf8(r, "bounds"),
+                    zx_utf8(r, "pagePoints"), zx_utf8(r, "groundPoints"),
+                    zx_utf8(r, "matrix")};
+  ZxValue units = zx_array(r, NULL, 0);
+  for (int i = 0; i < 3 && g->units[i]; i++) {
+    zx_set(r, units, zx_number(i), zx_utf8(r, g->units[i]));
+  }
+  ZxValue values[] = {system_values(r, &g->source),
+                      system_values(r, &g->display),
+                      units,
+                      coordinate_values(r, &g->bounds),
+                      coordinate_values(r, &g->page_points),
+                      coordinate_values(r, &g->ground_points),
+                      coordinate_values(r, &g->matrix)};
+  return zx_object(r, keys, values, sizeof keys / sizeof *keys);
+}
+
 static ZxValue viewport_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue list = zx_array(r, NULL, 0);
   if (!page->viewport_count) {
     return list;
   }
-  ZxValue keys[] = {zx_utf8(r, "name"), zx_utf8(r, "box"), zx_utf8(r, "measure")};
+  ZxValue keys[] = {zx_utf8(r, "name"), zx_utf8(r, "box"), zx_utf8(r, "measure"),
+                    zx_utf8(r, "geospatial")};
   for (size_t i = 0; i < page->viewport_count; i++) {
     const PdfViewport *v = page->viewports + i;
     ZxValue values[] = {v->name ? zx_utf8(r, v->name) : zx_null(),
-                        box_values(r, v->box), measure_values(r, v)};
-    zx_set(r, list, zx_number(i), zx_object(r, keys, values, 3));
+                        box_values(r, v->box), measure_values(r, v),
+                        geospatial_values(r, v->geo)};
+    zx_set(r, list, zx_number(i), zx_object(r, keys, values, 4));
   }
   return list;
 }
@@ -577,8 +613,6 @@ static ZxValue metadata_values(ZxRuntime *r, const PdfMetadata *m) {
   values[n + 1] = zx_boolean(m->complete);
   return zx_object(r, keys, values, sizeof keys / sizeof *keys);
 }
-
-static ZxValue coordinate_values(ZxRuntime *r, const PdfCoordinates *c);
 
 static ZxValue guide_values(ZxRuntime *r, const PdfPresentation *p) {
   ZxValue result = zx_array(r, NULL, 0);

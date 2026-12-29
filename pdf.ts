@@ -588,7 +588,27 @@ export interface PdfMeasure {
   slope: PdfNumberFormat[];
 }
 
+export interface PdfCoordinateSystem {
+  type: "GEOGCS" | "PROJCS";
+  epsg: number | null;
+  wkt: string | null;
+}
+
+export interface PdfGeospatial {
+  source: PdfCoordinateSystem;
+  display: PdfCoordinateSystem | null;
+  units: string[];
+  /** Declared boundary polygon and control points in default page space. */
+  bounds: number[];
+  pagePoints: number[];
+  /** Corresponding latitude/longitude or projected easting/northing pairs. */
+  groundPoints: number[];
+  /** Row-major projected transform, empty when inapplicable or absent. */
+  matrix: number[];
+}
+
 export interface PdfViewport {
+  geospatial: PdfGeospatial | null;
   name: string | null;
   box: number[];
   measure: PdfMeasure | null;
