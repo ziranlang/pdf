@@ -574,6 +574,31 @@ static uint32_t opaque_pixel(const Color *c) {
   return pixel;
 }
 
+/* A calibrated matrix can mix channels. Use independent byte tables only
+ * when both extrema of the other channels round to the same sRGB byte for
+ * every input. This also handles rounding in published primary matrices. */
+static int channel_tables(const Calibration *cal, const double *range,
+                          unsigned char table[3][256]) {
+  for (int j = 0; j < 3; j++) {
+    const double *row = cal->linear[j];
+    for (int s = 0; s < 256; s++) {
+      double value = range[2 * j] + s * (range[2 * j + 1] - range[2 * j]) / 255;
+      double own = row[j] * pow(unit(value), cal->gamma[j]);
+      double low = 0, high = 0;
+      for (int k = 0; k < 3; k++) {
+        low += k == j ? own : fmin(0, row[k]);
+        high += k == j ? own : fmax(0, row[k]);
+      }
+      double first = round(255 * srgb(low));
+      if (first != round(255 * srgb(high))) {
+        return 0;
+      }
+      table[j][s] = (unsigned char)first;
+    }
+  }
+  return 1;
+}
+
 static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *decode,
                   Node *mask, int stencil, int interpolate, Node *soft,
                   Palette palette) {
@@ -614,9 +639,12 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   int rgb = !palette.cal && !matted && n == 3 && bits == 8 && range[0] == 0 &&
             range[1] == 1 && range[2] == 0 && range[3] == 1 && range[4] == 0 &&
             range[5] == 1;
+  unsigned char converted[3][256];
+  int separate = palette.cal && n == 3 && bits == 8 && !matted &&
+                 (size_t)w * h >= 2048 && channel_tables(palette.cal, range, converted);
   /* Color keys compare raw samples, including both endpoints. */
   unsigned char keyed[3][256];
-  if (rgb && masked) {
+  if ((rgb || separate) && masked) {
     for (int i = 0; i < 3; i++) {
       for (int s = 0; s < 256; s++) {
         keyed[i][s] = s >= bounds[2 * i] && s <= bounds[2 * i + 1];
@@ -639,11 +667,17 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   /* Decode each possible raw index once. Matte removal depends on each
    * pixel's opacity, so it must still precede the palette lookup below. */
   uint32_t pixels[256];
-  int indexed = palette.bytes && !matted && (size_t)w * h > (size_t)max;
+  int indexed = (palette.bytes || (palette.cal && n == 1)) && !matted &&
+                (size_t)w * h > (size_t)max;
   if (indexed) {
     for (int s = 0; s <= max; s++) {
       Color c = {0};
-      indexed_color(&c, palette, range[0] + s * (range[1] - range[0]) / max);
+      double decoded = range[0] + s * (range[1] - range[0]) / max;
+      if (palette.bytes) {
+        indexed_color(&c, palette, decoded);
+      } else {
+        calibrated_color(&c, palette.cal, &decoded, 1);
+      }
       int hidden = masked && s >= bounds[0] && s <= bounds[1];
       pixels[s] = hidden ? 0 : opaque_pixel(&c);
     }
@@ -669,10 +703,15 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
       gray_row(dest, row, w);
       continue;
     }
-    if (rgb) {
+    if (rgb || separate) {
       for (int x = 0; x < w; x++) {
         unsigned r = row[3 * x], g = row[3 * x + 1], b = row[3 * x + 2];
         int hidden = masked && (keyed[0][r] & keyed[1][g] & keyed[2][b]);
+        if (separate) {
+          r = converted[0][r];
+          g = converted[1][g];
+          b = converted[2][b];
+        }
         dest[x] = hidden ? 0 : 0xff000000u | (r << 16) | (g << 8) | b;
       }
       continue;
