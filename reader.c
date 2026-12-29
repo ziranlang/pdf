@@ -111,6 +111,8 @@ typedef struct {
 
 typedef struct {
   PdfFunction *channels[4];
+  unsigned char table[3][256];
+  int ready;
 } Transfer;
 
 typedef struct {
@@ -632,6 +634,9 @@ static void set_transfer(Painter *p, Node *dict) {
 }
 
 static unsigned transfer_byte(const Transfer *transfer, int channel, unsigned value) {
+  if (transfer->ready) {
+    return transfer->table[channel][value];
+  }
   double result;
   evaluate_function(transfer->channels[channel], value / 255., &result);
   return (unsigned)round(255 * unit(result));
@@ -647,7 +652,21 @@ static void source_color(cairo_t *cr, Color c, const Transfer *transfer) {
                         c.palette.nonmarking ? 0 : c.alpha);
 }
 
-static void transfer_surface(cairo_surface_t *surface, const Transfer *transfer) {
+/* A surface can revisit the same device byte millions of times. Keep
+ * vector-only states cheap and build each table on first raster use. */
+static void prepare_transfer(Transfer *transfer) {
+  if (!transfer->ready) {
+    for (int j = 0; j < 3; j++) {
+      for (int i = 0; i < 256; i++) {
+        transfer->table[j][i] = transfer_byte(transfer, j, i);
+      }
+    }
+    transfer->ready = 1;
+  }
+}
+
+static void transfer_surface(cairo_surface_t *surface, Transfer *transfer) {
+  prepare_transfer(transfer);
   cairo_surface_flush(surface);
   unsigned char *data = cairo_image_surface_get_data(surface);
   int stride = cairo_image_surface_get_stride(surface);
@@ -658,6 +677,12 @@ static void transfer_surface(cairo_surface_t *surface, const Transfer *transfer)
     for (int x = 0; x < width; x++) {
       uint32_t pixel = row[x];
       unsigned alpha = pixel >> 24;
+      if (alpha == 255) {
+        row[x] = 0xff000000u | (transfer->table[0][(pixel >> 16) & 255] << 16) |
+                 (transfer->table[1][(pixel >> 8) & 255] << 8) |
+                 transfer->table[2][pixel & 255];
+        continue;
+      }
       if (!alpha) {
         continue;
       }
@@ -1477,6 +1502,13 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   unsigned char converted[3][256];
   int separate = palette.cal && !palette.cal->lab && n == 3 && bits == 8 && !matted &&
                  (size_t)w * h >= 2048 && channel_tables(palette.cal, range, converted);
+  /* Fold transfer into direct RGB conversion. Keys still test raw samples. */
+  int mapped = rgb && p->s.transfer;
+  if (mapped) {
+    prepare_transfer(p->s.transfer);
+    memcpy(converted, p->s.transfer->table, sizeof converted);
+    separate = 1;
+  }
   /* Color keys compare raw samples, including both endpoints. */
   unsigned char keyed[3][256];
   if ((rgb || separate) && masked) {
@@ -1619,7 +1651,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
     }
   }
   cairo_surface_mark_dirty(surface);
-  if (p->s.transfer) {
+  if (p->s.transfer && !mapped) {
     transfer_surface(surface, p->s.transfer);
   }
   cairo_t *cr = p->canvas->cr;
