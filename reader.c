@@ -872,7 +872,13 @@ static void paint_mark(Painter *p, int stroke) {
     double gray = .30 * ink.rgb[0] + .59 * ink.rgb[1] + .11 * ink.rgb[2];
     ink.rgb[0] = ink.rgb[1] = ink.rgb[2] = round(255 * gray) / 255.;
   }
-  if (p->knockout && !ink.palette.nonmarking) {
+  int replace = p->knockout && !p->backdrop && !s->mask && !ink.palette.nonmarking;
+  if (replace) {
+    /* On transparent black every supported blend yields the source.
+     * Replace it in one pass to keep antialiasing on the shape boundary. */
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+  } else if (p->knockout && !ink.palette.nonmarking) {
     /* A new object's shape replaces earlier siblings, even when its
      * opacity is fractional. Its blend sees the initial group backdrop. */
     cairo_save(cr);
@@ -885,6 +891,9 @@ static void paint_mark(Painter *p, int stroke) {
   source_color(cr, ink, s->transfer);
   shape(cr, stroke);
   end_mask(cr, s->mask);
+  if (replace) {
+    cairo_restore(cr);
+  }
   if (s->mask && !stroke) {
     cairo_restore(cr);
   }
@@ -1892,6 +1901,29 @@ static void composite_group(Painter *p, int isolated) {
   }
 }
 
+/* With an opaque group constant and normal composition, a non-isolated
+ * group can paint directly into its backdrop. A fractional clip would
+ * instead apply coverage once per child, so keep those groups buffered. */
+static int direct_group(Painter *p, Painter *child, int isolated) {
+  cairo_t *cr = p->canvas->cr;
+  if (isolated || child->knockout || p->knockout || p->s.mask || p->s.fill.alpha != 1 ||
+      cairo_get_operator(cr) != CAIRO_OPERATOR_OVER) {
+    return 0;
+  }
+  cairo_save(cr);
+  cairo_identity_matrix(cr);
+  cairo_rectangle_list_t *clip = cairo_copy_clip_rectangle_list(cr);
+  int direct = !clip->status;
+  for (int i = 0; i < clip->num_rectangles && direct; i++) {
+    cairo_rectangle_t r = clip->rectangles[i];
+    direct = r.x == floor(r.x) && r.y == floor(r.y) && r.width == floor(r.width) &&
+             r.height == floor(r.height);
+  }
+  cairo_rectangle_list_destroy(clip);
+  cairo_restore(cr);
+  return direct;
+}
+
 static void nested(Painter *p, Node *s, Node *resources, int clip) {
   Canvas *canvas = p->canvas;
   Document *d = canvas->d;
@@ -1921,7 +1953,7 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
   }
   /* A mask's root form already has its own offscreen surface and BC. */
   int root_mask = canvas->masking && canvas->mask_forms[canvas->masking - 1] == s;
-  int layer = group && !root_mask;
+  int grouped = group && !root_mask;
   child->resources = resources ? resources : p->resources;
   cairo_path_t *path = cairo_copy_path(cr);
   cairo_new_path(cr);
@@ -1934,9 +1966,12 @@ static void nested(Painter *p, Node *s, Node *resources, int clip) {
     cairo_rectangle(cr, a[0], a[1], a[2] - a[0], a[3] - a[1]);
     cairo_clip(cr);
   }
-  if (layer) {
+  int layer = grouped && !direct_group(p, child, isolated);
+  if (grouped) {
     child->s.mask = NULL;
     child->s.fill.alpha = child->s.stroke.alpha = 1;
+  }
+  if (layer) {
     child->backdrop = isolated ? NULL : cairo_get_group_target(cr);
     cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
     cairo_reset_clip(cr);
