@@ -154,6 +154,16 @@ export interface PdfAnnotation {
   color: string;
   /** Negative when no border width is available. */
   borderWidth: number;
+  /** PDF user-space coordinates in file order. Absent arrays are empty. */
+  quadPoints: number[];
+  line: number[];
+  vertices: number[];
+  callout: number[];
+  /** Left, bottom, right and top differences from the annotation rectangle. */
+  insets: number[];
+  /** One sequence of x,y pairs per pen stroke. */
+  inkList: number[][];
+  interiorColor: string;
   author: string;
   subject: string;
   created: string;

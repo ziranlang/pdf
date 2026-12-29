@@ -5,7 +5,16 @@
 #include <stdint.h>
 
 typedef struct {
+  double *values;
+  size_t count;
+} PdfCoordinates;
+
+typedef struct {
   char *subtype;
+  PdfCoordinates quad_points, line, vertices, callout, insets;
+  PdfCoordinates *ink;
+  size_t stroke_count;
+  char interior_color[8];
   double rect[4];
   unsigned flags;
   char *name, *contents, *modified, *author, *subject;

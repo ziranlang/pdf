@@ -118,6 +118,16 @@ subject, creation and modification strings, opacity, border width and color.
 Strings default to empty and dates retain their PDF representation. Border width
 is negative when absent. Colors use `#rrggbb` with approximate CMYK conversion.
 
+`quadPoints`, `line`, `vertices` and `callout` preserve x,y pairs in file order
+and default user space. `inkList` keeps each pen stroke separate. `insets` gives
+left, bottom, right and top rectangle differences. Absent arrays are empty.
+`interiorColor` uses the same conversion as `color` and is empty for transparent
+or missing fills. The shared C99 reader uses its existing PDF array and color
+helpers for these fields. Malformed arrays and geometry beyond 65,536 coordinate
+values per page leave the affected field empty and clear `annotationsComplete`.
+These fields describe stored geometry. They do not synthesize appearances or
+apply redactions.
+
 `popup`, `popupParent` and `inReplyTo` index the same page's `annotations`
 array from zero. Missing or unresolved links use -1. A valid reply defaults
 to `replyType` of `R`, while `Group` identifies a grouped annotation.

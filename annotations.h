@@ -70,6 +70,115 @@ static int note_link(Document *d, Node **notes, PdfPage *page, Node *note,
   return -1;
 }
 
+static void annotation_color(Document *d, Node *c, char out[8]) {
+  double channels[4];
+  if (c && (c->count == 1 || c->count == 3 || c->count == 4) &&
+      numbers(d, c, channels, c->count)) {
+    unsigned rgb[3];
+    for (int i = 0; i < 3; i++) {
+      double x = c->count == 4 ? 1 - channels[i] - channels[3]
+                               : channels[c->count == 1 ? 0 : i];
+      rgb[i] = (unsigned)round(255 * unit(x));
+    }
+    snprintf(out, 8, "#%02x%02x%02x", rgb[0], rgb[1], rgb[2]);
+  }
+}
+
+/* Keep the file's point order and user-space coordinates. Charge the page
+ * budget before decoding so repeated malformed indirect arrays stay bounded. */
+static int coordinate_array(Document *d, Node *v, PdfCoordinates *out, int min_count,
+                            int max_count, int stride, size_t *remaining) {
+  if (!v || v->kind != Array || v->count < min_count || v->count % stride ||
+      (max_count && v->count > max_count) || (size_t)v->count > *remaining) {
+    return 0;
+  }
+  *remaining -= v->count;
+  double *values = malloc(sizeof *values * v->count);
+  if (!values || !numbers(d, v, values, v->count)) {
+    free(values);
+    return 0;
+  }
+  for (int i = 0; i < v->count; ++i) {
+    if (!isfinite(values[i])) {
+      free(values);
+      return 0;
+    }
+  }
+  *out = (PdfCoordinates){values, (size_t)v->count};
+  return 1;
+}
+
+static int ink_strokes(Document *d, Node *v, PdfAnnotation *a, size_t *remaining) {
+  if (!v || v->kind != Array || !v->count || (size_t)v->count > *remaining / 2) {
+    return 0;
+  }
+  PdfCoordinates *strokes = calloc(v->count, sizeof *strokes);
+  if (!strokes) {
+    return 0;
+  }
+  size_t count = 0;
+  for (Node *it = v->first; it; it = it->next) {
+    if (!coordinate_array(d, resolve(d, it), &strokes[count], 2, 0, 2, remaining)) {
+      while (count) {
+        free(strokes[--count].values);
+      }
+      free(strokes);
+      return 0;
+    }
+    count++;
+  }
+  a->ink = strokes;
+  a->stroke_count = count;
+  return 1;
+}
+
+static void read_geometry(Document *d, Node *v, PdfAnnotation *a, size_t *remaining,
+                          int *complete) {
+  Node *type = get(d, v, "Subtype");
+  int line = named(type, "Line"), polygon = named(type, "Polygon");
+  int poly = polygon || named(type, "PolyLine");
+  int box = named(type, "Square") || named(type, "Circle");
+  int free_text = named(type, "FreeText"), redact = named(type, "Redact");
+  int quads = redact || named(type, "Link") || named(type, "Highlight") ||
+              named(type, "Underline") || named(type, "Squiggly") ||
+              named(type, "StrikeOut");
+  if (line || poly || box || redact) {
+    Node *raw = raw_field(d, v, "IC");
+    Node *color = resolve(d, raw);
+    annotation_color(d, color, a->interior_color);
+    if (raw && !a->interior_color[0] &&
+        !(color && (color->kind == Null || (color->kind == Array && !color->count)))) {
+      *complete = 0;
+    }
+  }
+
+  struct {
+    int applies;
+    const char *key;
+    PdfCoordinates *out;
+    int minimum, maximum, stride;
+  } fields[] = {
+      {quads, "QuadPoints", &a->quad_points, 8, 0, 8},
+      {line, "L", &a->line, 4, 4, 2},
+      {poly, "Vertices", &a->vertices, polygon ? 6 : 4, 0, 2},
+      {free_text, "CL", &a->callout, 4, 6, 2},
+      {box || free_text || named(type, "Caret"), "RD", &a->insets, 4, 4, 1},
+  };
+
+  for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+    Node *raw = fields[i].applies ? raw_field(d, v, fields[i].key) : NULL;
+    if (raw && raw->kind != Null &&
+        !coordinate_array(d, resolve(d, raw), fields[i].out, fields[i].minimum,
+                          fields[i].maximum, fields[i].stride, remaining)) {
+      *complete = 0;
+    }
+  }
+  Node *ink = named(type, "Ink") ? raw_field(d, v, "InkList") : NULL;
+  if (ink && ink->kind != Null && !ink_strokes(d, resolve(d, ink), a, remaining)) {
+    *complete = 0;
+  }
+}
+
 static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
                             PdfPage *page, int requested) {
   page->links_complete = 1;
@@ -101,7 +210,7 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     }
     notes[page->annotation_count++] = v;
   }
-  size_t remaining = 1048576;
+  size_t remaining = 1048576, coordinates = 65536;
   LinkReader links = {.d = d, .catalog = catalog, .page = page, .remaining = 1048576};
   for (size_t index = 0; index < page->annotation_count; index++) {
     Node *v = notes[index];
@@ -143,18 +252,8 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     Node *style = get(d, v, "BS");
     a->border =
         style ? num(get(d, style, "W"), 1) : num(at(d, get(d, v, "Border"), 2), -1);
-    Node *c = get(d, v, "C");
-    double channels[4];
-    if (c && (c->count == 1 || c->count == 3 || c->count == 4) &&
-        numbers(d, c, channels, c->count)) {
-      unsigned rgb[3];
-      for (int i = 0; i < 3; i++) {
-        double x = c->count == 4 ? 1 - channels[i] - channels[3]
-                                 : channels[c->count == 1 ? 0 : i];
-        rgb[i] = (unsigned)round(255 * unit(x));
-      }
-      snprintf(a->color, sizeof a->color, "#%02x%02x%02x", rgb[0], rgb[1], rgb[2]);
-    }
+    annotation_color(d, get(d, v, "C"), a->color);
+    read_geometry(d, v, a, &coordinates, &page->annotations_complete);
   }
 }
 #endif

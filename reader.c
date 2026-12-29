@@ -8,6 +8,15 @@
 void pdf_page_clear(PdfPage *page) {
   for (size_t i = 0; i < page->annotation_count; i++) {
     PdfAnnotation *a = &page->annotations[i];
+    free(a->quad_points.values);
+    free(a->line.values);
+    free(a->vertices.values);
+    free(a->callout.values);
+    free(a->insets.values);
+    for (size_t j = 0; j < a->stroke_count; j++) {
+      free(a->ink[j].values);
+    }
+    free(a->ink);
     free(a->subtype);
     free(a->name);
     free(a->contents);

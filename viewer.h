@@ -211,6 +211,14 @@ static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
   return links;
 }
 
+static ZxValue coordinate_values(ZxRuntime *r, const PdfCoordinates *c) {
+  ZxValue result = zx_array(r, NULL, 0);
+  for (size_t i = 0; i < c->count; ++i) {
+    zx_set(r, result, zx_number(i), zx_number(c->values[i]));
+  }
+  return result;
+}
+
 static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
   ZxValue notes = zx_array(r, NULL, 0);
   ZxValue keys[] = {zx_utf8(r, "subtype"),         zx_utf8(r, "rect"),
@@ -225,9 +233,17 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
                     zx_utf8(r, "state"),           zx_utf8(r, "stateModel"),
                     zx_utf8(r, "structureParent"), zx_utf8(r, "fillOpacity"),
                     zx_utf8(r, "popup"),           zx_utf8(r, "popupParent"),
-                    zx_utf8(r, "inReplyTo"),       zx_utf8(r, "open")};
+                    zx_utf8(r, "inReplyTo"),       zx_utf8(r, "open"),
+                    zx_utf8(r, "quadPoints"),      zx_utf8(r, "line"),
+                    zx_utf8(r, "vertices"),        zx_utf8(r, "callout"),
+                    zx_utf8(r, "insets"),          zx_utf8(r, "inkList"),
+                    zx_utf8(r, "interiorColor")};
   for (size_t i = 0; i < page->annotation_count; ++i) {
     const PdfAnnotation *a = &page->annotations[i];
+    ZxValue ink = zx_array(r, NULL, 0);
+    for (size_t j = 0; j < a->stroke_count; ++j) {
+      zx_set(r, ink, zx_number(j), coordinate_values(r, &a->ink[j]));
+    }
     ZxValue rect[] = {zx_number(a->rect[0]), zx_number(a->rect[1]),
                       zx_number(a->rect[2]), zx_number(a->rect[3])};
     ZxValue values[] = {zx_utf8(r, a->subtype ? a->subtype : ""),
@@ -255,7 +271,14 @@ static ZxValue annotation_values(ZxRuntime *r, const PdfPage *page) {
                         zx_number(a->popup),
                         zx_number(a->popup_parent),
                         zx_number(a->in_reply_to),
-                        zx_boolean(a->open)};
+                        zx_boolean(a->open),
+                        coordinate_values(r, &a->quad_points),
+                        coordinate_values(r, &a->line),
+                        coordinate_values(r, &a->vertices),
+                        coordinate_values(r, &a->callout),
+                        coordinate_values(r, &a->insets),
+                        ink,
+                        zx_utf8(r, a->interior_color)};
     zx_set(r, notes, zx_number(i),
            zx_object(r, keys, values, sizeof keys / sizeof *keys));
   }
