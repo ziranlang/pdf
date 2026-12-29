@@ -285,21 +285,33 @@ static int gray_page(cairo_t *cr, const unsigned char *data, int w, int h) {
   return 1;
 }
 
-/* Soft-mask samples live in their own image coordinate system. Keep them
+/* Explicit and soft masks live in their own image coordinate system. Keep them
  * separate so Cairo can filter opacity independently of the color plane. */
-static cairo_surface_t *soft_mask(Painter *p, Node *s, int w, int h, int n,
-                                  double *matte, int *matted) {
+static cairo_surface_t *image_opacity(Painter *p, Node *s, int binary, int w, int h,
+                                      int n, double *matte, int *matted) {
   Document *d = p->canvas->d;
   int width = whole(get(d, s, "Width"), 0), height = whole(get(d, s, "Height"), 0);
-  int bits = whole(get(d, s, "BitsPerComponent"), 0);
+  Node *depth = get(d, s, "BitsPerComponent");
+  int bits = depth ? whole(depth, 0) : (binary ? 1 : 0);
   size_t size = image_size(width, height, 1, bits);
   Node *background = get(d, s, "Matte"), *decode = get(d, s, "Decode");
   double range[2] = {0, 1};
   if (!size || (size_t)width * height > 16777216 ||
       p->canvas->pixels + (size_t)width * height > 67108864 ||
       !named(get(d, s, "Subtype"), "Image") ||
-      !named(get(d, s, "ColorSpace"), "DeviceGray") ||
-      image_flag(get(d, s, "ImageMask")) || (decode && !numbers(d, decode, range, 2))) {
+      image_flag(get(d, s, "ImageMask")) != binary ||
+      (decode && (decode->count != 2 || !numbers(d, decode, range, 2)))) {
+    return NULL;
+  }
+  if (binary) {
+    if (bits != 1 || background || get(d, s, "ColorSpace") ||
+        !((range[0] == 0 && range[1] == 1) || (range[0] == 1 && range[1] == 0))) {
+      return NULL;
+    }
+    /* A decoded stencil zero paints the source, while soft-mask zero hides it. */
+    range[0] = 1 - range[0];
+    range[1] = 1 - range[1];
+  } else if (!named(get(d, s, "ColorSpace"), "DeviceGray")) {
     return NULL;
   }
   if (background) {
@@ -364,8 +376,10 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   double matte[4];
   int matted = 0;
   cairo_surface_t *opacity = NULL;
-  if (soft && soft->kind != Null) {
-    opacity = soft_mask(p, soft, w, h, n, matte, &matted);
+  int has_soft = soft && soft->kind != Null;
+  Node *plane = has_soft ? soft : (mask && mask->kind == Stream ? mask : NULL);
+  if (plane) {
+    opacity = image_opacity(p, plane, !has_soft, w, h, n, matte, &matted);
     if (!opacity) {
       return;
     }
@@ -454,7 +468,7 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   cairo_scale(cr, 1. / w, -1. / h);
   cairo_set_source_surface(cr, surface, 0, 0);
   cairo_pattern_t *pattern = cairo_get_source(cr);
-  int smooth_mask = opacity && image_flag(get(d, soft, "Interpolate"));
+  int smooth_mask = opacity && image_flag(get(d, plane, "Interpolate"));
   if (interpolate || smooth_mask) {
     /* Clamp the filter at edge texels without painting outside the image.
      * Cairo save/restore does not preserve the current path. */
