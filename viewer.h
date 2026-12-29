@@ -211,6 +211,63 @@ static ZxValue link_values(ZxRuntime *r, const PdfPage *page) {
   return links;
 }
 
+static ZxValue widget_strings(ZxRuntime *r, const PdfStrings *list) {
+  ZxValue values = zx_array(r, NULL, 0);
+  for (size_t i = 0; i < list->count; i++) {
+    zx_set(r, values, zx_number(i), zx_utf8(r, list->items[i]));
+  }
+  return values;
+}
+
+static ZxValue widget_values_zx(ZxRuntime *r, const PdfPage *page) {
+  ZxValue widgets = zx_array(r, NULL, 0);
+  if (!page->widget_count) {
+    return widgets;
+  }
+  ZxValue keys[] = {zx_utf8(r, "annotation"),
+                    zx_utf8(r, "kind"),
+                    zx_utf8(r, "name"),
+                    zx_utf8(r, "alternate"),
+                    zx_utf8(r, "mapping"),
+                    zx_utf8(r, "flags"),
+                    zx_utf8(r, "values"),
+                    zx_utf8(r, "defaults"),
+                    zx_utf8(r, "appearanceState"),
+                    zx_utf8(r, "defaultAppearance"),
+                    zx_utf8(r, "maxLength"),
+                    zx_utf8(r, "alignment"),
+                    zx_utf8(r, "exports"),
+                    zx_utf8(r, "labels"),
+                    zx_utf8(r, "indices"),
+                    zx_utf8(r, "topIndex")};
+  for (size_t i = 0; i < page->widget_count; i++) {
+    const PdfWidget *w = &page->widgets[i];
+    ZxValue indices = zx_array(r, NULL, 0);
+    for (size_t j = 0; j < w->index_count; j++) {
+      zx_set(r, indices, zx_number(j), zx_number(w->indices[j]));
+    }
+    ZxValue values[] = {zx_number(w->annotation),
+                        zx_utf8(r, w->kind),
+                        zx_utf8(r, w->name ? w->name : ""),
+                        zx_utf8(r, w->alternate ? w->alternate : ""),
+                        zx_utf8(r, w->mapping ? w->mapping : ""),
+                        zx_number(w->flags),
+                        widget_strings(r, &w->values),
+                        widget_strings(r, &w->defaults),
+                        zx_utf8(r, w->appearance_state ? w->appearance_state : ""),
+                        zx_utf8(r, w->default_appearance ? w->default_appearance : ""),
+                        zx_number(w->max_length),
+                        zx_number(w->alignment),
+                        widget_strings(r, &w->exports),
+                        widget_strings(r, &w->labels),
+                        indices,
+                        zx_number(w->top_index)};
+    zx_set(r, widgets, zx_number(i),
+           zx_object(r, keys, values, sizeof keys / sizeof *keys));
+  }
+  return widgets;
+}
+
 static ZxValue box_values(ZxRuntime *r, const double *box) {
   ZxValue values[] = {zx_number(box[0]), zx_number(box[1]), zx_number(box[2]),
                       zx_number(box[3])};
@@ -412,7 +469,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                     zx_utf8(r, "cropBox"),
                     zx_utf8(r, "bleedBox"),
                     zx_utf8(r, "trimBox"),
-                    zx_utf8(r, "artBox")};
+                    zx_utf8(r, "artBox"),
+                    zx_utf8(r, "widgets"),
+                    zx_utf8(r, "widgetsComplete")};
   ZxValue values[] = {zx_number(page.count),
                       zx_number(page.width),
                       zx_number(page.height),
@@ -432,7 +491,9 @@ static ZxValue read_page(ZxRuntime *r, Viewer *viewer, ZxValue request) {
                       box_values(r, page.crop_box),
                       box_values(r, page.bleed_box),
                       box_values(r, page.trim_box),
-                      box_values(r, page.art_box)};
+                      box_values(r, page.art_box),
+                      widget_values_zx(r, &page),
+                      zx_boolean(page.widgets_complete)};
   pdf_page_clear(&page);
   ZxValue key = zx_utf8(r, "page"),
           value = zx_object(r, keys, values, sizeof keys / sizeof *keys);

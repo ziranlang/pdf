@@ -47,6 +47,23 @@ typedef struct {
 } PdfLink;
 
 typedef struct {
+  char **items;
+  size_t count;
+} PdfStrings;
+
+typedef struct {
+  int annotation, flags, max_length, alignment, top_index;
+  const char *kind;
+  char *name, *alternate, *mapping, *appearance_state, *default_appearance;
+  PdfStrings values, defaults, exports, labels;
+  int *indices;
+  size_t index_count;
+} PdfWidget;
+
+typedef struct {
+  PdfWidget *widgets;
+  size_t widget_count;
+  int widgets_complete;
   PdfLink *links;
   size_t link_count;
   int links_complete;

@@ -34,6 +34,10 @@ void pdf_page_clear(PdfPage *page) {
     free(a->state_model);
   }
   free(page->annotations);
+  for (size_t i = 0; i < page->widget_count; i++) {
+    clear_widget(&page->widgets[i]);
+  }
+  free(page->widgets);
   for (size_t i = 0; i < page->link_count; i++) {
     clear_link(page->links + i);
   }

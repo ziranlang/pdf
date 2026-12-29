@@ -263,7 +263,33 @@ export interface PdfLink {
   highlight: "I" | "N" | "O" | "P";
 }
 
+/** Read-only AcroForm data in page annotation order. */
+export interface PdfWidget {
+  annotation: number;
+  kind:
+    "text" | "checkbox" | "radio" | "pushButton" | "listBox" | "comboBox" | "signature";
+  name: string;
+  alternate: string;
+  mapping: string;
+  flags: number;
+  /** Stored field values. Button names omit the PDF slash. */
+  values: string[];
+  defaults: string[];
+  appearanceState: string;
+  defaultAppearance: string;
+  /** Negative when the text length is unrestricted. */
+  maxLength: number;
+  alignment: number;
+  /** Parallel choice export and display strings in option order. */
+  exports: string[];
+  labels: string[];
+  indices: number[];
+  topIndex: number;
+}
+
 export interface PdfPage {
+  widgets: PdfWidget[];
+  widgetsComplete: boolean;
   /** Points per default user-space unit. Width and height are rotated sizes in points. */
   userUnit: number;
   rotation: 0 | 90 | 180 | 270;

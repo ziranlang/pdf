@@ -125,6 +125,30 @@ from Liberation Sans and Mono 2.1.5 under the SIL OFL (see `FONT-LICENSE.txt`).
 Regenerate them with fontTools and `python3 modules/pdf/generate_glyphs.py
 /usr/share/fonts/truetype/liberation` from the Ziran root.
 
+`widgets` lists AcroForm widgets in page order. Each `annotation` indexes
+`annotations` for its rectangle and flags. The shared C99 reader reuses the
+annotation traversal, PDF text decoder and object resolver. It checks each
+widget's ancestry against `Kids` and the form's `Fields`, including object
+generations. It follows up to 32 levels and joins partial names with dots.
+`alternate` and `mapping` come from the terminal field. The reader distinguishes
+text, checkbox, radio, push button, list box, combo box and signature widgets.
+
+`values` and `defaults` keep missing values distinct from empty strings.
+`appearanceState` records the widget's own state even when it differs from the
+stored field value. `exports` and `labels` pair choice options by position.
+`indices` preserves explicit selection indices for repeated export values.
+`flags`, `maxLength`, `alignment` and `defaultAppearance` include applicable
+inherited settings. The appearance string is untrusted data. The reader paints
+existing appearances without editing fields, synthesizing missing appearances,
+executing actions or verifying signatures. Signature and push button values
+are omitted. XFA forms are outside this interface.
+
+`widgetsComplete` is false when a widget cannot be resolved or decoded within
+the page limits. Valid siblings keep their annotation indices. The limits are
+1,024 annotations, 1 MiB of widget strings, 16,384 value and option strings
+and 1,048,576 field membership visits. Only widget paths on this page are
+checked. This flag does not establish form validity.
+
 `annotations` lists page annotations in file order. Each item includes its PDF
 subtype, original rectangle in default user space, flags, contents, name, author,
 subject, creation and modification strings, opacity, border width and color.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read PDF form values, inherited field names, flags and choice options separately from widget appearances.
 - Read nested PDF page layouts, print boxes and physical units, and speed up pages with many internal links.
 
 - Read PDF link chains, named navigation commands, local and remote destinations and URI targets.

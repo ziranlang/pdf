@@ -22,6 +22,8 @@ static char *note_string(Node *v, size_t *remaining, int *complete) {
   return s;
 }
 
+#include "widgets.h"
+
 /* Rich text may be a PDF text string or a compressed XML stream. Preserve
  * the markup as data. Never process external entities or execute actions. */
 static char *rich_contents(Document *d, Node *value, size_t *remaining, int *complete) {
@@ -181,25 +183,26 @@ static void read_geometry(Document *d, Node *v, PdfAnnotation *a, size_t *remain
 
 static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
                             PdfPage *page, int requested) {
+  page->widgets_complete = 1;
   page->links_complete = 1;
   page->annotations_complete = 1;
   if (!list || (list->kind == Array && !list->count)) {
     return;
   }
   if (list->kind != Array || list->count > 1024) {
-    page->links_complete = page->annotations_complete = 0;
+    page->widgets_complete = page->links_complete = page->annotations_complete = 0;
     return;
   }
   page->annotations = calloc(list->count, sizeof *page->annotations);
   if (!page->annotations) {
-    page->links_complete = page->annotations_complete = 0;
+    page->widgets_complete = page->links_complete = page->annotations_complete = 0;
     return;
   }
   Node *notes[1024];
   for (Node *it = list->first; it; it = it->next) {
     Node *v = resolve(d, it);
     if (!v || v->kind != Dict) {
-      page->links_complete = page->annotations_complete = 0;
+      page->widgets_complete = page->links_complete = page->annotations_complete = 0;
       continue;
     }
     Node *type = get(d, v, "Type"), *parent = raw_field(d, v, "P");
@@ -211,10 +214,15 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
     notes[page->annotation_count++] = v;
   }
   size_t remaining = 1048576, coordinates = 65536;
+  FormReader form = {.d = d, .bytes = 1048576, .items = 16384};
   LinkReader links = {.d = d, .catalog = catalog, .page = page, .remaining = 1048576};
   for (size_t index = 0; index < page->annotation_count; index++) {
     Node *v = notes[index];
-    if (named(get(d, v, "Subtype"), "Link")) {
+    Node *subtype = get(d, v, "Subtype");
+    int widget = named(subtype, "Widget");
+    if (widget) {
+      append_widget(&form, catalog, v, page, (int)index);
+    } else if (named(subtype, "Link")) {
       read_link(&links, v, (int)index, requested);
     }
     PdfAnnotation *a = &page->annotations[index];
@@ -226,6 +234,10 @@ static void pdf_annotations(Document *d, Node *catalog, Node *owner, Node *list,
                        &a->blend_mode, &a->intent,   &a->icon,    &a->state,
                        &a->state_model};
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+      /* Widget /T is a partial field name, not a markup author. */
+      if (widget && fields[i] == &a->author) {
+        continue;
+      }
       *fields[i] =
           note_string(get(d, v, keys[i]), &remaining, &page->annotations_complete);
     }
