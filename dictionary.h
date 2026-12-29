@@ -436,8 +436,35 @@ static int numbers(Document *d, Node *a, double *out, int count) {
   return 1;
 }
 
-/* Remove per-row PNG predictors used by Flate image and cross-reference
- * streams. Compact in place only after checking the complete row geometry. */
+/* TIFF differences are per component, modulo the sample width. Each
+ * row begins on a byte boundary even when its final byte has padding. */
+static void tiff_row(unsigned char *row, int columns, int colors, int bits) {
+  int samples = columns * colors;
+  if (bits == 8) {
+    for (int i = colors; i < samples; i++) {
+      row[i] += row[i - colors];
+    }
+  } else if (bits == 16) {
+    for (int i = 2 * colors; i < 2 * samples; i += 2) {
+      int prev = i - 2 * colors;
+      unsigned low = row[i + 1] + row[prev + 1];
+      row[i] += row[prev] + (low >> 8);
+      row[i + 1] = (unsigned char)low;
+    }
+  } else {
+    unsigned mask = (1u << bits) - 1;
+    unsigned previous[32] = {0};
+    for (int i = 0; i < samples; i++) {
+      int bit = i * bits, shift = 8 - bits - bit % 8;
+      unsigned char *byte = row + bit / 8;
+      unsigned value = ((*byte >> shift) + previous[i % colors]) & mask;
+      previous[i % colors] = value;
+      *byte = (*byte & ~(mask << shift)) | (value << shift);
+    }
+  }
+}
+
+/* Check the complete row geometry before decoding in place. */
 static int unfilter(Document *d, Node *stream, unsigned char *bytes, size_t *length) {
   Node *params = get(d, stream, "DecodeParms");
   if (params && params->kind == Array) {
@@ -450,17 +477,15 @@ static int unfilter(Document *d, Node *stream, unsigned char *bytes, size_t *len
   int columns = whole(get(d, params, "Columns"), 1),
       colors = whole(get(d, params, "Colors"), 1),
       bits = whole(get(d, params, "BitsPerComponent"), 8);
-  if (columns <= 0 || columns > 1048576 || colors <= 0 || colors > 32 || bits <= 0 ||
-      bits > 16) {
+  if (columns <= 0 || columns > 1048576 || colors <= 0 || colors > 32 ||
+      (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16)) {
     return 0;
   }
   size_t stride = ((size_t)columns * colors * bits + 7) / 8,
          bpp = (colors * bits + 7) / 8;
-  if (predictor == 2 && bits == 8 && *length % stride == 0) {
-    for (size_t i = 0; i < *length; i++) {
-      if (i % stride >= bpp) {
-        bytes[i] += bytes[i - bpp];
-      }
+  if (predictor == 2 && *length % stride == 0) {
+    for (size_t i = 0; i < *length; i += stride) {
+      tiff_row(bytes + i, columns, colors, bits);
     }
     return 1;
   }
