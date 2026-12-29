@@ -39,11 +39,12 @@ CIE lightness and chroma conversion. Axial and radial gradients map their domain
 through the same functions as spot colors, with independent endpoint
 extension and local bounding boxes. Nonlinear curves use 64 intervals.
 Separation images and vector marks use device
-or calibrated alternates, Type 2 interpolation and a bounded affine subset
+or calibrated alternates, one-input Type 0 sampled functions with linear
+interpolation, Type 2 interpolation and a bounded affine subset
 of Type 4 calculators (`dup`, `exch`, `pop`, `roll`, `add`, `sub`, `mul`).
 Large images reuse each decoded tint within the image unless matte removal
-depends on per-pixel opacity. `/None` leaves the background untouched. DeviceN, sampled and stitching
-tint functions, general calculator programs and plate overprinting are unsupported.
+depends on per-pixel opacity. `/None` leaves the background untouched. Gradient tables support up to
+4,096 entries. DeviceN, cubic interpolation, stitching functions, general calculator programs and plate overprinting are unsupported.
 The C99 reader uses libm for these transforms. Little CMS is used
 only to regenerate independent reference swatches. Nonzero BlackPoint,
 ICC profiles and rendering-intent mapping are unsupported. Cairo A8 surfaces handle one-bit explicit

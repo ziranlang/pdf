@@ -84,6 +84,9 @@ typedef struct {
   int channels, clipped;
   double domain[2], range[8], power;
   Affine output[4];
+  const unsigned char *samples;
+  int size, bits;
+  double encode[2], decode[8], maximum;
 } PdfFunction;
 
 typedef struct {
@@ -358,9 +361,53 @@ static int calculator(Document *d, Node *fn, PdfFunction *t) {
   return 0;
 }
 
+/* Type 0 with one input. Entries are contiguous across component and
+ * byte boundaries, including the two 12-bit values in each three bytes. */
+static int sampled_function(Document *d, Node *fn, PdfFunction *t) {
+  Node *size = get(d, fn, "Size"), *order = get(d, fn, "Order"),
+       *encode = get(d, fn, "Encode"), *decode = get(d, fn, "Decode");
+  int bits = whole(get(d, fn, "BitsPerSample"), 0);
+  int count = whole(at(d, size, 0), 0);
+  if (count < 1 || count > 16777216 || size->count != 1 ||
+      t->domain[0] == t->domain[1] || (order && whole(order, 0) != 1) ||
+      (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 12 && bits != 16 &&
+       bits != 24 && bits != 32)) {
+    return 0;
+  }
+  t->encode[1] = count - 1;
+  memcpy(t->decode, t->range, sizeof t->decode);
+  if ((encode && !exact_numbers(d, encode, t->encode, 2)) ||
+      (decode && !exact_numbers(d, decode, t->decode, 2 * t->channels))) {
+    return 0;
+  }
+  Cursor data = payload(d, fn);
+  size_t required = ((size_t)count * t->channels * bits + 7) / 8;
+  if (!data.p || required > (size_t)(data.end - data.p)) {
+    return 0;
+  }
+  t->samples = data.p;
+  t->size = count;
+  t->bits = bits;
+  t->maximum = ldexp(1., bits) - 1;
+  return 1;
+}
+
+static double table_value(const PdfFunction *t, int index, int component) {
+  size_t bit = (size_t)(index * t->channels + component) * t->bits;
+  uint32_t value = 0;
+  for (int remaining = t->bits; remaining;) {
+    int available = 8 - bit % 8, take = remaining < available ? remaining : available;
+    value = (value << take) |
+            ((t->samples[bit / 8] >> (available - take)) & ((1u << take) - 1));
+    bit += take;
+    remaining -= take;
+  }
+  return value / t->maximum;
+}
+
 static PdfFunction *read_function(Document *d, Node *fn, int n) {
   int kind = whole(get(d, fn, "FunctionType"), -1);
-  if (!n || (kind != 2 && kind != 4)) {
+  if (!n || (kind != 0 && kind != 2 && kind != 4)) {
     return NULL;
   }
   PdfFunction *t = reserve(d, sizeof *t);
@@ -370,7 +417,7 @@ static PdfFunction *read_function(Document *d, Node *fn, int n) {
   }
   t->channels = n;
   Node *range = get(d, fn, "Range");
-  if (range || kind == 4) {
+  if (range || kind != 2) {
     if (!exact_numbers(d, range, t->range, 2 * n)) {
       return NULL;
     }
@@ -380,6 +427,9 @@ static PdfFunction *read_function(Document *d, Node *fn, int n) {
       }
     }
     t->clipped = 1;
+  }
+  if (kind == 0) {
+    return sampled_function(d, fn, t) ? t : NULL;
   }
   if (kind == 4) {
     t->power = 1;
@@ -425,11 +475,25 @@ static int separation(Document *d, Node *space, Palette *palette) {
 
 static void evaluate_function(const PdfFunction *t, double sample, double *v) {
   double x = fmin(t->domain[1], fmax(t->domain[0], sample));
-  if (t->power != 1) {
+  int lo = 0, hi = 0;
+  if (t->samples) {
+    double fraction = (x - t->domain[0]) / (t->domain[1] - t->domain[0]);
+    x = fmin(t->size - 1,
+             fmax(0, t->encode[0] + fraction * (t->encode[1] - t->encode[0])));
+    lo = (int)x;
+    hi = lo + 1 < t->size ? lo + 1 : lo;
+    x -= lo;
+  } else if (t->power != 1) {
     x = pow(x, t->power);
   }
   for (int i = 0; i < t->channels; i++) {
-    v[i] = t->output[i].offset + x * t->output[i].slope;
+    if (t->samples) {
+      double a = table_value(t, lo, i), b = table_value(t, hi, i);
+      const double *r = t->decode + 2 * i;
+      v[i] = r[0] + (a + x * (b - a)) * (r[1] - r[0]);
+    } else {
+      v[i] = t->output[i].offset + x * t->output[i].slope;
+    }
     if (t->clipped) {
       v[i] = fmin(t->range[2 * i + 1], fmax(t->range[2 * i], v[i]));
     }
@@ -604,6 +668,44 @@ static void graphics_state(Painter *p, Node *dict) {
   p->s.stroke.alpha = unit(num(get(d, dict, "CA"), p->s.stroke.alpha));
 }
 
+static int compare_position(const void *a, const void *b) {
+  double x = *(const double *)a, y = *(const double *)b;
+  return (x > y) - (x < y);
+}
+
+/* Keep every change of slope in the sampled table, even if a sample
+ * lies between the regular stops used for nonlinear color conversion. */
+static int gradient_positions(const PdfFunction *fn, const double *domain,
+                              double *points) {
+  int count = 0;
+  for (int i = 0; i <= 64; i++) {
+    points[count++] = i / 64.;
+  }
+  double span = domain[1] - domain[0];
+  if (!span || !fn->samples) {
+    return count;
+  }
+  for (int i = 0; i < 2; i++) {
+    double x = (fn->domain[i] - domain[0]) / span;
+    if (x > 0 && x < 1) {
+      points[count++] = x;
+    }
+  }
+  double scale = fn->encode[1] - fn->encode[0];
+  if (scale) {
+    for (int i = 0; i < fn->size; i++) {
+      double u = (i - fn->encode[0]) / scale;
+      double x =
+          (fn->domain[0] + u * (fn->domain[1] - fn->domain[0]) - domain[0]) / span;
+      if (u > 0 && u < 1 && x > 0 && x < 1) {
+        points[count++] = x;
+      }
+    }
+  }
+  qsort(points, count, sizeof *points, compare_position);
+  return count;
+}
+
 static void shading(Painter *p, Node *v) {
   Document *d = p->canvas->d;
   cairo_t *cr = p->canvas->cr;
@@ -623,9 +725,16 @@ static void shading(Painter *p, Node *v) {
     return;
   }
   PdfFunction *fn = read_function(d, get(d, v, "Function"), n);
-  if (!fn) {
+  if (!fn || fn->size > 4096) {
     return;
   }
+  double regular[65];
+  double *positions =
+      fn->samples ? reserve(d, (67 + fn->size) * sizeof(double)) : regular;
+  if (!positions) {
+    return;
+  }
+  int count = gradient_positions(fn, domain, positions);
   cairo_pattern_t *gradient =
       kind == 2 ? cairo_pattern_create_linear(xy[0], xy[1], xy[2], xy[3])
                 : cairo_pattern_create_radial(xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
@@ -639,8 +748,11 @@ static void shading(Painter *p, Node *v) {
   if (!start && end) {
     cairo_pattern_add_color_stop_rgba(gradient, 0, 0, 0, 0, 0);
   }
-  for (int i = 0; i <= 64; i++) {
-    double x = i / 64., values[4];
+  for (int i = 0; i < count; i++) {
+    double x = positions[i], values[4];
+    if (i && x == positions[i - 1]) {
+      continue;
+    }
     evaluate_function(fn, domain[0] + x * (domain[1] - domain[0]), values);
     Color stop = {0};
     if (space.tint) {
