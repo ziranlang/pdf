@@ -838,6 +838,19 @@ static void backdrop_source(cairo_t *cr, cairo_surface_t *backdrop) {
   }
 }
 
+/* The source pattern carries shape (including color keys and unextended
+ * shading edges). Constant opacity and soft masks act after knockout. */
+static void knockout_pattern(Painter *p, cairo_pattern_t *pattern) {
+  if (p->knockout) {
+    cairo_t *cr = p->canvas->cr;
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    backdrop_source(cr, p->backdrop);
+    cairo_mask(cr, pattern);
+    cairo_restore(cr);
+  }
+}
+
 static void shape(cairo_t *cr, int stroke) {
   if (stroke) {
     cairo_stroke_preserve(cr);
@@ -1347,6 +1360,7 @@ static void shading(Painter *p, Node *v) {
     cairo_append_path(cr, path);
     cairo_path_destroy(path);
   }
+  knockout_pattern(p, canvas->gradient);
   begin_mask(cr, p->s.mask);
   cairo_set_source(cr, canvas->gradient);
   if (p->s.transfer) {
@@ -1767,7 +1781,6 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   cairo_save(cr);
   /* An image's own soft mask supersedes the graphics-state mask. */
   SoftMask *active = has_soft ? NULL : p->s.mask;
-  begin_mask(cr, active);
   cairo_translate(cr, 0, 1);
   cairo_scale(cr, 1. / w, -1. / h);
   cairo_set_source_surface(cr, surface, 0, 0);
@@ -1789,6 +1802,8 @@ static void image(Painter *p, Cursor data, int w, int h, int n, int bits, Node *
   } else {
     cairo_pattern_set_filter(pattern, CAIRO_FILTER_NEAREST);
   }
+  knockout_pattern(p, pattern);
+  begin_mask(cr, active);
   if (opacity) {
     cairo_surface_mark_dirty(opacity);
     cairo_pattern_t *coverage = cairo_pattern_create_for_surface(opacity);

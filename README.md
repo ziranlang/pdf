@@ -53,9 +53,10 @@ Native CMYK blending and non-device luminosity spaces
 are outside this implementation.
 Transparency forms use an empty backdrop when isolated and the parent
 backdrop otherwise. Form opacity and masks apply at the group boundary.
-Vector knockout marks blend with the initial backdrop. Isolated DeviceGray
-forms convert vector colors before blending. Knockout of nested groups,
-images and shadings and general non-isolated outer blend modes remain limited.
+Knockout marks blend with the initial backdrop. Color keys and unextended
+shading edges restrict the replacement area. Isolated DeviceGray forms
+convert vector colors before blending. Knockout of nested groups and
+non-isolated outer blend modes other than Normal remain limited.
 Each page retains its last gradient pattern for reuse with the same shading
 and resource dictionary. The transform, clip and opacity apply on each draw.
 Separation images and vector marks use device
