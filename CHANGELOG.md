@@ -2,9 +2,9 @@
 
 ## Unreleased
 
+- Include widget and outline headers when installing the PDF reader.
 - Render tiled fills, patterned strokes and shading patterns alongside triangle, Coons and tensor-product gradients.
-- Read document capability requirements, penalties and handler declarations without executing scripts.
-- Read page and document output conditions, embedded ICC headers and external profile references.
+- Read capability requirements, penalties, handlers, output conditions and ICC profile metadata without executing scripts.
 - Read map boundaries, geographic control points and projected coordinates in PDF viewports.
 - Read print settings and page guides, and resolve links across more destination lists.
 - Read calibrated drawing viewports and units, and speed up links in very large destination lists.

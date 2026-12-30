@@ -25,6 +25,8 @@
       "reader.c",
       "reader.h",
       "annotations.h",
+      "widgets.h",
+      "outlines.h",
       "files.h",
       "labels.h",
       "links.h",
